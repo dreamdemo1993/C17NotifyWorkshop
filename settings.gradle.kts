@@ -33,5 +33,5 @@ gropify {
     }
     rootProject { common { isEnabled = false } }
 }
-rootProject.name = "C17NotifyReplace"
+rootProject.name = "C17NotifyWorkshop"
 include(":app")

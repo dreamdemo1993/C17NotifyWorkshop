@@ -1,5 +1,5 @@
 name: 问题与 BUG 反馈
-description: 反馈 C17NotifyReplace 在当前支持环境下的问题
+description: 反馈 C17NotifyWorkshop 在当前支持环境下的问题
 labels: [bug]
 title: "[BUG] "
 body:
@@ -8,20 +8,20 @@ body:
       value: |
         ### 请先确认环境范围
 
-        C17NotifyReplace 当前仅维护 ColorOS 16 / Android 16（API 36）与 YukiHook（libxposed API 102 底座） / LSPosed 环境。
+        本项目面向 ColorOS 16 / 17 系列与支持 libxposed API 102 的框架。适配路径不代表所有固件均已实测。
         旧版 Android、旧版 ColorOS、legacy Xposed API、非官方系统修改版不在当前维护范围内。
 
-        发生异常、崩溃、闪退或功能性问题时，请提供包含 `C17NotifyReplace` 的 LSPosed 日志。
+        发生异常、崩溃、闪退或功能性问题时，请提供包含 `C17NotifyWorkshop` 的 LSPosed 日志。
   - type: input
     attributes:
       label: 模块版本
-      description: 请填写当前使用的模块完整版本号，例如：1.103-r2
+      description: 请填写完整版本号，例如 re24 或 re24.2
     validations:
       required: true
   - type: dropdown
     attributes:
       label: 系统类型
-      description: 当前仅维护 ColorOS 16。
+      description: 请在下一项填写完整的 ColorOS 版本。
       options:
         - ColorOS
     validations:
@@ -29,27 +29,26 @@ body:
   - type: input
     attributes:
       label: 系统版本
-      description: 请填写完整系统版本号，例如：ColorOS 16.x / 机型固件版本
+      description: 请填写 ColorOS 版本、机型、固件版本。游戏助手问题请附游戏助手版本。
     validations:
       required: true
-  - type: dropdown
+  - type: input
     attributes:
       label: Android 版本
-      options:
-        - 16
+      description: 请填写真实 Android 版本和 API 等级。
     validations:
       required: true
   - type: input
     attributes:
       label: LSPosed / Xposed 框架版本
-      description: 请填写当前使用的框架名称、版本号以及 API 版本，例如：LSPosed xxx / API 101
+      description: 请填写当前使用的框架名称、版本号以及 API 版本，例如：LSPosed xxx / API 102
     validations:
       required: true
   - type: input
     attributes:
       label: 与系统界面(系统 UI)同作用域的 Xposed 模块
       description: |
-        本模块作用域包含 system 与 com.android.systemui。为排除冲突，请填写同作用域启用的其他模块。
+        基础作用域为 system 与 com.android.systemui，游戏助手另需 com.oplus.games。请填写同作用域启用的其他模块。
         若没有，请直接在下方填写“无”。
     validations:
       required: true
@@ -62,7 +61,7 @@ body:
   - type: textarea
     attributes:
       label: LSPosed 日志
-      description: LSPosed 可在日志管理中查看并筛选包含 `C17NotifyReplace` 的日志。
+      description: 筛选包含 C17NotifyWorkshop 的日志，提交前请隐去通知内容、账号、标识符及敏感链接。
       value: |
         <details><summary>展开查看</summary><pre><code>
 
@@ -78,7 +77,7 @@ body:
       description: |
         为了确保 issue 可复现、可定位，请在提交前确认以下内容。
       options:
-        - label: 我确认正在使用 ColorOS 16 / Android 16 与 YukiHook（libxposed API 102 底座） 环境
+        - label: 我已填写实际系统和框架版本，提交的日志已脱敏
           required: true
         - label: 我已经提供可用于定位问题的日志或复现信息
           required: true

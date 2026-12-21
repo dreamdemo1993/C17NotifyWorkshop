@@ -69,7 +69,7 @@ androidComponents {
         variant.outputs.forEach { output ->
             output.outputFileName.set(
                 output.versionName.map { versionName ->
-                    "C17NotifyReplace-$versionName.apk"
+                    "C17NotifyWorkshop-$versionName.apk"
                 }
             )
         }

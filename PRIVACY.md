@@ -1,3 +1,14 @@
+# C17通知工坊 · 当前分支数据处理说明
+
+更新于 2026-12-20。下方保留的是原项目 2022 年历史文本，不能直接用来判断本分支的功能或网络行为。
+
+- 应用读取本机可见的安装清单及可访问的用户资料，用于规则匹配、分组、搜索和选图。选择的规则源、图标、开关及界面偏好保存在设备上，模块配置通过框架同步给获授权的宿主。
+- 在授权作用域中，模块会在本机读取通知包名、标识、图标、头像和通知内容等来选择显示效果。系统服务、系统界面和游戏助手的作用域可在框架管理器中停用；停用后需重载相应进程。
+- 点击同步时向所选规则源及可能的后备线路请求清单和图标，涉及 GitHub、代理、jsDelivr 或自定义服务。检查更新时访问 GitHub Releases API，请求包含模块版本。网络服务可见 IP、请求路径等信息。规则图标按远端清单请求，并非按本机安装列表上传。使用自定义源前请确认对其信任。
+- 重启功能由用户触发，需 Root 权限，可能短暂中断系统界面和游戏助手。诊断日志可能含应用包名、异常和系统信息；向他人分享前请检查并删除敏感内容。清除应用数据会删除本地设置和规则；框架配置、日志由对应管理器另行管理。
+
+## Historical upstream policy / 原项目历史文本（2022）
+
 ### ColorOS 通知图标增强 隐私政策
 
 > 简体中文
@@ -157,7 +168,7 @@ JavaScript 是一种编程语言，用于制作更具互动性和动态的网页
 
 服务器日志： 与大多数网站一样，我们的服务器会自动记录您在访问网站时所发出的网页请求。这些“服务器日志”通常包括您的网络请求、互联网协议地址、浏览器类型、浏览器语言、请求的日期和时间及可以唯一识别您的浏览器的一个或多个 Cookie。
 
-### C17NotifyReplace Privacy Policy
+### C17NotifyWorkshop Privacy Policy
 
 > English
 
@@ -167,7 +178,7 @@ Amendment and effective date: April 25, 2022
 
 #### Preface
 
-In order to help you use C17NotifyReplace products (hereinafter referred to as "this product") or services, we may collect device information
+In order to help you use C17NotifyWorkshop products (hereinafter referred to as "this product") or services, we may collect device information
 related to the provision of services or apply for device permissions, and you have the right to refuse or withdraw authorization;
 
 We have adopted technical measures and data security measures that are standard in the Internet industry to protect the security of your device
@@ -326,7 +337,7 @@ mobile applications.
 IP Address: Every device that goes online is assigned a number called an Internet Protocol (IP) address. These numbers are usually assigned by
 geographic area. An IP address can often be used to identify where a device is connected to the Internet.
 
-Information collection technology: The "automatic collection" described in the "C17NotifyReplace Privacy Policy" includes the following methods:
+Information collection technology: The "automatic collection" described in the "C17NotifyWorkshop Privacy Policy" includes the following methods:
 A. Cookie (cookie file) Cookie is when you browse the web, the website server places it on the client (your A small text file in a computer,
 mobile phone or other intelligent terminal), when you visit the corresponding website again, the website can pass Cookies identify your browser.
 Cookies may store user preferences and other information. You can configure your browser to refuse all cookies or to display a prompt when a

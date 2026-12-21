@@ -6,24 +6,34 @@ name: Self Release (snapshot-signed)
 on:
   push:
     tags:
+      - 're[0-9]*'
       - 'v*'
-      - 're*'
-      - '[0-9]*'
   workflow_dispatch:
-    inputs:
-      tag:
-        description: '发布 tag（留空则使用当前 ref）'
-        required: false
+
+concurrency:
+  group: self-release-${{ github.ref }}
+  cancel-in-progress: false
 
 permissions:
   contents: write
 
 jobs:
   release:
+    if: github.ref_type == 'tag'
     name: Build and Publish
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          persist-credentials: false
+
+      - name: Check tag, commit and version
+        shell: bash
+        run: |
+          set -euo pipefail
+          [[ "$GITHUB_REF_NAME" =~ ^(re[1-9][0-9]*|v[0-9]+\.[0-9]+(\.[0-9]+)?)$ ]]
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          grep -Fxq "project.app.versionName=\"$GITHUB_REF_NAME\"" gradle.properties
 
       - name: Prepare Java 21
         uses: actions/setup-java@b6effb05e454b25005698d916606bdc6ffcbf961 # v5
@@ -34,16 +44,29 @@ jobs:
           cache: gradle
 
       - name: Build release APK
-        run: ./gradlew --no-daemon :app:assembleRelease
+        run: ./gradlew --no-daemon :app:testDebugUnitTest :app:lintRelease :app:assembleRelease
+
+      - name: Archive matching R8 mapping
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
+        with:
+          path: app/build/outputs/mapping/release/mapping.txt
+          name: mapping-${{ github.ref_name }}-${{ github.sha }}
+          if-no-files-found: error
 
       - name: Collect APK
         shell: bash
         run: |
           set -euo pipefail
-          apk=$(find app/build/outputs/apk/release -maxdepth 1 -type f -name '*.apk' -print -quit)
-          test -n "$apk"
-          install -m 0644 "$apk" "${RUNNER_TEMP}/C17NotifyReplace.apk"
-          sha256sum "${RUNNER_TEMP}/C17NotifyReplace.apk" | tee "${RUNNER_TEMP}/C17NotifyReplace.apk.sha256"
+          apk="app/build/outputs/apk/release/C17NotifyWorkshop-${GITHUB_REF_NAME}.apk"
+          test -s "$apk"
+          tools=$(find "$ANDROID_HOME/build-tools" -mindepth 1 -maxdepth 1 -type d | sort -V | tail -1)
+          "$tools/apksigner" verify --verbose --print-certs "$apk"
+          "$tools/aapt" dump badging "$apk" > "$RUNNER_TEMP/badging.txt"
+          code=$(sed -n 's/^project.app.versionCode=//p' gradle.properties)
+          grep -F "package: name='com.c17.notify.workshop' versionCode='$code' versionName='$GITHUB_REF_NAME'" "$RUNNER_TEMP/badging.txt"
+          unzip -p "$apk" META-INF/xposed/java_init.list | grep -Fx 'com.c17.notify.workshop.hook.ModuleMain_YukiHookXposedInit'
+          install -m 0644 "$apk" "${RUNNER_TEMP}/C17NotifyWorkshop.apk"
+          (cd "$RUNNER_TEMP" && sha256sum C17NotifyWorkshop.apk | tee C17NotifyWorkshop.apk.sha256)
 
       - name: Publish release
         shell: bash
@@ -51,36 +74,11 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          tag="${{ github.event.inputs.tag }}"
-          [ -n "$tag" ] || tag="${GITHUB_REF_NAME}"
+          tag="$GITHUB_REF_NAME"
+          test "$(gh api "repos/$GITHUB_REPOSITORY/commits/$tag" --jq .sha)" = "$GITHUB_SHA"
           # 版本说明：仓库里放了 release-notes/<tag>.md 就用它当更新日志，否则回退到自动生成。
           notes_file="release-notes/${tag}.md"
-          # tag 被再次推送/force 更新时 release 可能已存在：更新资产而不是再 create 一次。
-          if gh release view "$tag" >/dev/null 2>&1; then
-            gh release upload "$tag" \
-              "${RUNNER_TEMP}/C17NotifyReplace.apk" \
-              "${RUNNER_TEMP}/C17NotifyReplace.apk.sha256" \
-              --clobber
-            if [ -f "$notes_file" ]; then
-              gh release edit "$tag" --notes-file "$notes_file"
-            fi
-            # 删除旧 tag 再重推时 GitHub 会把对应 Release 变成 draft（不再算 Latest），
-            # 这里显式把它重新发布回正式版。
-            gh release edit "$tag" --draft=false
-          else
-            if [ -f "$notes_file" ]; then
-              gh release create "$tag" \
-                "${RUNNER_TEMP}/C17NotifyReplace.apk" \
-                "${RUNNER_TEMP}/C17NotifyReplace.apk.sha256" \
-                --title "$tag" \
-                --notes-file "$notes_file" \
-                --target "$GITHUB_SHA"
-            else
-              gh release create "$tag" \
-                "${RUNNER_TEMP}/C17NotifyReplace.apk" \
-                "${RUNNER_TEMP}/C17NotifyReplace.apk.sha256" \
-                --title "$tag" \
-                --generate-notes \
-                --target "$GITHUB_SHA"
-            fi
-          fi
+          notes=(--generate-notes)
+          if [ -f "$notes_file" ]; then notes=(--notes-file "$notes_file"); fi
+          gh release create "$tag" --verify-tag --title "$tag" "${notes[@]}" \
+            "${RUNNER_TEMP}/C17NotifyWorkshop.apk" "${RUNNER_TEMP}/C17NotifyWorkshop.apk.sha256"
