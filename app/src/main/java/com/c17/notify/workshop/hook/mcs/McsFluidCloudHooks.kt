@@ -161,6 +161,7 @@ internal class McsFluidCloudHooks(
         reportProbe(found = true, installed = installed)
         applicationReady { context ->
             hostContext = context
+            clearLegacyBusinessIconCache(context)
         }
     }
 
@@ -212,11 +213,14 @@ internal class McsFluidCloudHooks(
     private fun rewriteUri(context: Context, uri: Uri) {
         val name = uri.lastPathSegment ?: return
         if (!APP_ICON_FILE.matches(name)) return
+        if (uri.pathSegments.any { it == "business_cache_images" }) return
         val packageName = packageNameOf(context, name) ?: return
-        val file = listOf("cache_images", "business_cache_images")
-            .map { File(File(context.filesDir, it), name) }
-            .firstOrNull { it.isFile }
-            ?: return
+        // Only the single-app cache is an ordinary app-icon slot. business_cache_images is
+        // consumed by MCS's multi-app download/update Fluid Cloud (notification_multi_app_down),
+        // where the same PNG is a status-card asset, not just a standalone app icon. Rewriting
+        // those files globally made the large card black and removed its icons; leave them alone.
+        val file = File(File(context.filesDir, "cache_images"), name)
+            .takeIf { it.isFile } ?: return
         rewriteFile(context, file, packageName)
     }
 
@@ -227,7 +231,9 @@ internal class McsFluidCloudHooks(
     ) {
         if (!file.isFile || !APP_ICON_FILE.matches(file.name)) return
         if (restarting) return
+        if (file.parentFile?.name == "business_cache_images") return
         val packageName = knownPackageName ?: packageNameOf(context, file.name) ?: return
+        if (packageName in SKIP_PACKAGES) return
         val config = currentConfig() ?: return
         if (!effectiveEnabled(config)) return
         val bitmap = themeIcons.resolveByPackage(context, packageName)
@@ -296,10 +302,12 @@ internal class McsFluidCloudHooks(
         synchronized(fileLock) {
             if (restarting) return
             restarting = true
-            val cacheDirectory = File(context.filesDir, "cache_images")
-            cacheDirectory.listFiles()?.forEach { file ->
-                if (file.isFile && APP_ICON_FILE.matches(file.name)) {
-                    runCatching { file.delete() }
+            for (directoryName in listOf("cache_images", "business_cache_images")) {
+                val cacheDirectory = File(context.filesDir, directoryName)
+                cacheDirectory.listFiles()?.forEach { file ->
+                    if (file.isFile && APP_ICON_FILE.matches(file.name)) {
+                        runCatching { file.delete() }
+                    }
                 }
             }
         }
@@ -315,8 +323,23 @@ internal class McsFluidCloudHooks(
         }, 150L)
     }
 
+    /**
+     * Older builds overwrote business_cache_images/app_icon_* with the full-color desktop icon.
+     * Those cached files survive an app update, so remove them once per MCS process start; MCS
+     * will regenerate the original multi-app card artwork on the next request.
+     */
+    private fun clearLegacyBusinessIconCache(context: Context) {
+        val directory = File(context.filesDir, "business_cache_images")
+        directory.listFiles()?.forEach { file ->
+            if (file.isFile && APP_ICON_FILE.matches(file.name)) {
+                runCatching { file.delete() }
+            }
+        }
+    }
+
     private companion object {
         const val FILE_PROVIDER_CLASS = "com.heytap.mcs.liquid.image.FileProvider"
         val APP_ICON_FILE = Regex("app_icon_(.+)_v[0-9]+\\.png")
+        val SKIP_PACKAGES = setOf("com.heytap.market")
     }
 }
