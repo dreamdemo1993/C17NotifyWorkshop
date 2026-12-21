@@ -16,10 +16,19 @@ object SystemUiRestarter {
     }
 
     /**
-     * [gameAssistantRestarted] is true when a game assistant process was actually running and has
-     * been killed alongside SystemUI, so its own Xposed hooks reload from the new module code.
+     * The helper processes have their own Xposed hook copies. [gameAssistantRestarted] and
+     * [mcsRestarted] record which of them were running and were killed alongside SystemUI so
+     * they reload the new module code too.
      */
-    class RestartOutcome internal constructor(val gameAssistantRestarted: Boolean)
+    class RestartOutcome internal constructor(
+        val gameAssistantRestarted: Boolean,
+        val mcsRestarted: Boolean,
+    )
+
+    internal data class RestartFlags(
+        val gameAssistantRestarted: Boolean,
+        val mcsRestarted: Boolean,
+    )
 
     private val executor = Executors.newSingleThreadExecutor { runnable ->
         Thread(runnable, "systemui-restarter")
@@ -37,11 +46,27 @@ object SystemUiRestarter {
           /system/bin/kill -9 "${'$'}target" >/dev/null 2>&1 || exit 21
         done
         games=$(/system/bin/pidof com.oplus.games 2>/dev/null)
-        if [ -z "${'$'}games" ]; then echo c17:systemui; exit 0; fi
-        for target in ${'$'}games; do
-          /system/bin/kill -9 "${'$'}target" >/dev/null 2>&1 || exit 22
-        done
-        echo c17:both
+        if [ -n "${'$'}games" ]; then
+          for target in ${'$'}games; do
+            /system/bin/kill -9 "${'$'}target" >/dev/null 2>&1 || exit 22
+          done
+          echo c17:games
+        fi
+        mcs=$(/system/bin/pidof com.heytap.mcs 2>/dev/null)
+        if [ -n "${'$'}mcs" ]; then
+          for target in ${'$'}mcs; do
+            /system/bin/kill -9 "${'$'}target" >/dev/null 2>&1 || exit 23
+          done
+          echo c17:mcs
+          i=0
+          while /system/bin/pidof com.heytap.mcs >/dev/null 2>&1; do
+            i=$((i + 1))
+            [ "${'$'}i" -ge 30 ] && exit 24
+            sleep 0.1
+          done
+          echo c17:mcs_stopped
+        fi
+        echo c17:systemui
     """.trimIndent()
 
     fun restartSystemUi(onResult: (Result<RestartOutcome>) -> Unit) {
@@ -55,12 +80,19 @@ object SystemUiRestarter {
     }
 
     private fun restartResult(): Result<RestartOutcome> = try {
-        val outcome = RestartOutcome(gameAssistantRestarted = restartBlocking())
+        val flags = restartBlocking()
+        val outcome = RestartOutcome(
+            gameAssistantRestarted = flags.gameAssistantRestarted,
+            mcsRestarted = flags.mcsRestarted,
+        )
         AppDiagnostics.logger.report(
             level = DiagnosticLevel.Info,
             event = DiagnosticEvent.SystemUiRestarted,
             message = "SystemUI restart requested",
-            attributes = mapOf("game_assistant" to if (outcome.gameAssistantRestarted) "restarted" else "idle"),
+            attributes = mapOf(
+                "game_assistant" to if (outcome.gameAssistantRestarted) "restarted" else "idle",
+                "mcs" to if (outcome.mcsRestarted) "restarted" else "idle",
+            ),
         )
         Result.success(outcome)
     } catch (exception: Exception) {
@@ -83,8 +115,8 @@ object SystemUiRestarter {
         MainThreadCallbacks.dispatch("systemui_restart") { callback(result) }
     }
 
-    /** Runs the kill script and reports whether a game assistant process was terminated with it. */
-    private fun restartBlocking(): Boolean {
+    /** Runs the kill script and reports which helper processes were terminated with SystemUI. */
+    private fun restartBlocking(): RestartFlags {
         val suCommand = resolveSuCommand()
         val process = ProcessBuilder(suCommand, "-c", restartCommand)
             .redirectErrorStream(true)
@@ -104,13 +136,14 @@ object SystemUiRestarter {
 
     private class CommandFailure(val status: Int) : Exception("Restart command failed (exit $status)")
 
-    internal fun parseRestartResult(status: Int, lines: Sequence<String>): Boolean {
+    internal fun parseRestartResult(status: Int, lines: Sequence<String>): RestartFlags {
         if (status != 0) throw CommandFailure(status)
-        return when (lines.lastOrNull { it.isNotBlank() }) {
-            "c17:systemui" -> false
-            "c17:both" -> true
-            else -> throw CommandFailure(status)
-        }
+        val markers = lines.filter { it.isNotBlank() }.toSet()
+        if ("c17:systemui" !in markers) throw CommandFailure(status)
+        return RestartFlags(
+            gameAssistantRestarted = "c17:games" in markers,
+            mcsRestarted = "c17:mcs" in markers,
+        )
     }
 
     private fun resolveSuCommand(): String {
@@ -135,6 +168,8 @@ object SystemUiRestarter {
                 20 -> "未找到 SystemUI 进程，请检查 Root 权限"
                 21 -> "未能终止 SystemUI 进程，请检查 Root 权限"
                 22 -> "已请求重启 SystemUI，但未能终止游戏助手"
+                23 -> "已请求重启 SystemUI，但未能终止 MCS 流体云服务"
+                24 -> "已重启 SystemUI，但 MCS 流体云进程 3 秒内未退出，请重试或手动停止 MCS"
                 else -> "无法确认 SystemUI 重启请求，请检查 Root 授权（退出码 ${cause.status}）"
             }
             cause is TimeoutException -> "SystemUI 重启命令超时，请检查 Root 弹窗是否已授权"

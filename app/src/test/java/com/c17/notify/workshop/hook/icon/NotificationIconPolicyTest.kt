@@ -162,6 +162,94 @@ class NotificationIconPolicyTest {
     }
 
     @Test
+    fun `host roundness is skipped only while the module claim owns a themed icon`() {
+        assertTrue(
+            NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+                themeIconsEnabled = true,
+                hostAvatarOwned = false,
+                isHostComposedArtwork = false,
+                isCurrentModuleClaim = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+                themeIconsEnabled = false,
+                hostAvatarOwned = false,
+                isHostComposedArtwork = false,
+                isCurrentModuleClaim = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+                themeIconsEnabled = true,
+                hostAvatarOwned = true,
+                isHostComposedArtwork = false,
+                isCurrentModuleClaim = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+                themeIconsEnabled = true,
+                hostAvatarOwned = false,
+                isHostComposedArtwork = true,
+                isCurrentModuleClaim = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+                themeIconsEnabled = true,
+                hostAvatarOwned = false,
+                isHostComposedArtwork = false,
+                isCurrentModuleClaim = false,
+            )
+        )
+    }
+
+    @Test
+    fun `host-composed avatar for the same post skips redundant roundness passes`() {
+        assertTrue(
+            NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+                hostAvatarOwned = true,
+                isHostComposedArtwork = true,
+                isRememberedCurrentArtwork = true,
+                matchesCurrentPost = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+                hostAvatarOwned = false,
+                isHostComposedArtwork = true,
+                isRememberedCurrentArtwork = true,
+                matchesCurrentPost = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+                hostAvatarOwned = true,
+                isHostComposedArtwork = false,
+                isRememberedCurrentArtwork = true,
+                matchesCurrentPost = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+                hostAvatarOwned = true,
+                isHostComposedArtwork = true,
+                isRememberedCurrentArtwork = false,
+                matchesCurrentPost = true,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+                hostAvatarOwned = true,
+                isHostComposedArtwork = true,
+                isRememberedCurrentArtwork = true,
+                matchesCurrentPost = false,
+            )
+        )
+    }
+
+    @Test
     fun `desktop theme is resolved for the panel only while rules are enabled`() {
         assertTrue(
             NotificationIconPolicy.shouldResolveTheme(

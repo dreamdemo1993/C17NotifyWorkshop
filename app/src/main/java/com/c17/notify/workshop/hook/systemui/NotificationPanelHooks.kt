@@ -26,6 +26,7 @@ import com.c17.notify.workshop.hook.HookRegistrar
 import com.c17.notify.workshop.hook.icon.HostAvatarComposition
 import com.c17.notify.workshop.hook.icon.HostAvatarPackages
 import com.c17.notify.workshop.hook.icon.HostAvatarPresence
+import com.c17.notify.workshop.hook.icon.NotificationIconPolicy
 import com.c17.notify.workshop.hook.icon.NotificationIconResolver
 import com.c17.notify.workshop.hook.icon.PlatformVersion
 import com.c17.notify.workshop.hook.memberMissing
@@ -1451,8 +1452,33 @@ internal class NotificationPanelHooks(
      */
     private val hostComposedArtwork = LruCache<String, Drawable>(32)
 
-    private fun rememberHostComposedArtwork(key: String, drawable: Drawable?) {
-        if (drawable != null && isHostComposedIcon(drawable)) hostComposedArtwork.put(key, drawable)
+    /**
+     * The postTime each remembered host composition was made for. A same-post host re-run is
+     * redundant (and visibly flickers), while a new post must compose again even though the key
+     * (conversation) is unchanged.
+     */
+    private val hostComposedPostTimes = ConcurrentHashMap<String, Long>()
+
+    /**
+     * Upstream `isHeaderBadgeComposite` structural evidence: the host's `mRightIcon` view must
+     * hold a drawable and the package must be in the host's own badge-package list. Resolved
+     * once; a build without the field reports "unknown" and keeps the class-name fallback.
+     */
+    @Volatile
+    private var hostRightIconFieldResolved = false
+
+    @Volatile
+    private var hostRightIconField: java.lang.reflect.Field? = null
+
+    private fun rememberHostComposedArtwork(
+        key: String,
+        drawable: Drawable?,
+        postTime: Long? = null,
+    ) {
+        if (drawable != null && isHostComposedIcon(drawable)) {
+            hostComposedArtwork.put(key, drawable)
+            if (postTime != null) hostComposedPostTimes[key] = postTime
+        }
     }
 
     /**
@@ -1962,7 +1988,7 @@ internal class NotificationPanelHooks(
                     // Kept so the next post of the same conversation — or a host repaint that
                     // puts the raw glyph back over this picture — can show it again from the
                     // first frame (see [rememberHostComposedArtwork]).
-                    sbn?.let { rememberHostComposedArtwork(it.key, composed) }
+                    sbn?.let { rememberHostComposedArtwork(it.key, composed, it.postTime) }
                     val iconView = members.headerGetIcon?.invoke(wrapper) as? ImageView
                     val context = iconView?.context ?: systemUiContext()
                     if (sbn != null && context != null &&
@@ -2173,6 +2199,61 @@ internal class NotificationPanelHooks(
                     // A missing or failing hide is cosmetic; the icon re-apply below still runs.
                 }
             }
+            // Upstream ColorOSNotifyIcon's `moduleStyledIcons` guard: once the module has written
+            // its themed icon into this slot, the host must not run `updateIconRoundness` again.
+            // That method synchronously paints the raw smallIcon (and schedules its async rebind),
+            // so on a row that reposts every few seconds — the framework charging/progress
+            // notification — we had to repair the slot after every pass and the icon visibly
+            // flashed. Rows the host owns for the 「avatar + badge」 treatment are excluded: the
+            // host composes that picture through this very method.
+            val themedSnapshot = configuration.snapshot
+            val headerIconView = if (wrapper != null && rowSbn != null) {
+                runCatching {
+                    members.headerGetIcon?.invoke(wrapper) as? ImageView
+                }.getOrNull()
+            } else {
+                null
+            }
+            val hostCompositeConfirmed = if (headerIconView != null && rowSbn != null) {
+                confirmHostBadgeComposite(extension, wrapper, rowSbn) ?: true
+            } else {
+                true
+            }
+            val hostAvatarAlreadyComposed = headerIconView != null && rowSbn != null &&
+                isHostAvatarAlreadyComposed(headerIconView, rowSbn, hostCompositeConfirmed)
+            val moduleOwnedThemed = !hostAvatarAlreadyComposed &&
+                headerIconView != null && rowSbn != null &&
+                isModuleOwnedThemedHeaderIcon(
+                    headerIconView,
+                    rowSbn,
+                    themedSnapshot,
+                    hostCompositeConfirmed,
+                )
+            if ((hostAvatarAlreadyComposed || moduleOwnedThemed) && rowSbn != null) {
+                if (previousBadgeRow != null) headerBadgeRow.set(previousBadgeRow) else headerBadgeRow.remove()
+                diagnostics.report(
+                    level = DiagnosticLevel.Debug,
+                    event = DiagnosticEvent.IconReapplied,
+                    message = if (hostAvatarAlreadyComposed) {
+                        "宿主头像合成图已对应当前通知，跳过 updateIconRoundness 重复合成"
+                    } else {
+                        "模块已接管主题图标，跳过宿主 updateIconRoundness 重绘"
+                    },
+                    attributes = mapOf(
+                        "package" to rowSbn.packageName,
+                        "key" to rowSbn.key,
+                    ),
+                    occurrence = OccurrencePolicy.RateLimited(
+                        if (hostAvatarAlreadyComposed) {
+                            "panel:roundness_host_avatar_skip:${rowSbn.key}"
+                        } else {
+                            "panel:roundness_takeover_skip:${rowSbn.key}"
+                        },
+                        60_000L,
+                    ),
+                )
+                return@install null
+            }
             val result = try {
                 chain.proceed()
             } finally {
@@ -2192,6 +2273,92 @@ internal class NotificationPanelHooks(
             }
             result
         }
+    }
+
+    /**
+     * Upstream's "module styled this icon" check. True only while the slot still holds the exact
+     * drawable the module claimed for this notification and the host does not own the avatar
+     * composition for the row. A host-composed `DrawableWithBadge` is never module-owned, and a
+     * package picked for the personal avatar is left to the host's own `updateIconRoundness`.
+     * [hostCompositeConfirmed] is the structural confirmation from [confirmHostBadgeComposite].
+     */
+    private fun isModuleOwnedThemedHeaderIcon(
+        iconView: ImageView,
+        sbn: StatusBarNotification,
+        snapshot: RuntimeSnapshot,
+        hostCompositeConfirmed: Boolean,
+    ): Boolean {
+        val shown = iconView.drawable ?: return false
+        return NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
+            themeIconsEnabled = snapshot.resolver.panelThemeIconsEnabled(),
+            hostAvatarOwned = snapshot.resolver.shouldKeepNativePanelAvatar(sbn),
+            isHostComposedArtwork = hostCompositeConfirmed && isHostComposedIcon(shown),
+            isCurrentModuleClaim = headerIconClaims.isCurrentClaim(iconView, sbn.key, shown),
+        )
+    }
+
+    /**
+     * True when the host's own 「avatar + badge」 picture for this exact post is already in the
+     * slot.
+     *
+     * ColorOS re-runs `updateIconRoundness` for every visible row whenever a notification updates.
+     * Clash XF's VPN notification reposts every second or two, so WeChat's lock-screen row had its
+     * avatar composition written again and again and visibly flickered. The host's composition is
+     * remembered in [hostComposedArtwork]; while that exact drawable for this postTime still owns
+     * the slot there is nothing for another pass to compose. A new post has a new postTime and is
+     * composed normally, and the module's own host-avatar retry ladder calls
+     * `resolveHeaderViewsPlus` directly, not through this method.
+     */
+    private fun isHostAvatarAlreadyComposed(
+        iconView: ImageView,
+        sbn: StatusBarNotification,
+        hostCompositeConfirmed: Boolean,
+    ): Boolean {
+        val shown = iconView.drawable ?: return false
+        return NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
+            hostAvatarOwned = configuration.snapshot.resolver.shouldKeepNativePanelAvatar(sbn),
+            isHostComposedArtwork = hostCompositeConfirmed && isHostComposedIcon(shown),
+            isRememberedCurrentArtwork = shown === hostComposedArtwork.get(sbn.key),
+            matchesCurrentPost = hostComposedPostTimes[sbn.key] == sbn.postTime,
+        )
+    }
+
+    /** `extension.mRightIcon` holds a drawable; null when the build lacks the field (unknown). */
+    private fun hostRightIconHasDrawable(extension: Any?): Boolean? {
+        if (extension == null) return null
+        if (!hostRightIconFieldResolved) {
+            hostRightIconField = Reflection.findField(
+                extension.javaClass,
+                "mRightIcon",
+                ImageView::class.java,
+            )
+            hostRightIconFieldResolved = true
+        }
+        val field = hostRightIconField ?: return null
+        return runCatching { (field.get(extension) as? ImageView)?.drawable != null }.getOrNull()
+    }
+
+    /**
+     * Upstream `isHeaderBadgeComposite()` as a confirmation, not a replacement of the
+     * DrawableWithBadge class check: the wrapper must expose a right-icon drawable and the
+     * package must be in the host's own badge list. Returns null when this build does not expose
+     * the members, or the row is the conversation template (which has its own composition path),
+     * so callers keep the previous class-name-only decision.
+     */
+    private fun confirmHostBadgeComposite(
+        extension: Any?,
+        wrapper: Any?,
+        sbn: StatusBarNotification,
+    ): Boolean? {
+        if (wrapper?.javaClass?.name?.contains("NotificationConversationTemplateViewWrapper") == true) {
+            return null
+        }
+        val rightIcon = hostRightIconHasDrawable(extension) ?: return null
+        if (!rightIcon) return false
+        val context = systemUiContext() ?: return null
+        val hostPackages = runCatching { HostAvatarPackages.packages(context) }.getOrNull()
+        if (hostPackages.isNullOrEmpty()) return null
+        return sbn.packageName in hostPackages
     }
 
     /**
@@ -2803,7 +2970,7 @@ internal class NotificationPanelHooks(
                             icon.clearColorFilter()
                             icon.imageTintList = null
                             icon.setImageDrawable(precomposed)
-                            rememberHostComposedArtwork(sbn.key, precomposed)
+                            rememberHostComposedArtwork(sbn.key, precomposed, sbn.postTime)
                             headerIconClaims.claim(icon, sbn.key, precomposed)
                         } else if (!moduleIcon && !slotHoldsHostArtwork(icon, sbn)) {
                             val placeholder = runCatching {
@@ -3705,7 +3872,7 @@ internal class NotificationPanelHooks(
                 val hostAnswered = HostAvatarPresence.hasHostCompositionShape(current)
                 if (!looksLikeRawIcon(icon.context, sbn, current)) {
                     hostArtwork = current
-                    rememberHostComposedArtwork(sbn.key, current)
+                    rememberHostComposedArtwork(sbn.key, current, observed.postTime)
                     diagnostics.report(
                         level = DiagnosticLevel.Debug,
                         event = DiagnosticEvent.HostAvatarYield,

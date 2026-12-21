@@ -109,6 +109,45 @@ internal object NotificationIconPolicy {
         !isGrayscaleIcon
 
     /**
+     * Upstream ColorOSNotifyIcon's `moduleStyledIcons` guard. Once the module has written its
+     * themed icon for this row, the host's `updateIconRoundness` must not run again: it repaints
+     * the raw smallIcon (and schedules an async rebind), so a notification that reposts every few
+     * seconds — the framework charging/progress row — used to flash between both icons.
+     *
+     * The host still owns the "avatar + badge" composition and calls this same method to build
+     * it, so a row selected for personal avatars is never skipped. A host-composed artwork is not
+     * a module claim, and the claim has to match the drawable on screen right now.
+     */
+    fun shouldSkipHostRoundnessForThemedIcon(
+        themeIconsEnabled: Boolean,
+        hostAvatarOwned: Boolean,
+        isHostComposedArtwork: Boolean,
+        isCurrentModuleClaim: Boolean,
+    ): Boolean = themeIconsEnabled &&
+        !hostAvatarOwned &&
+        !isHostComposedArtwork &&
+        isCurrentModuleClaim
+
+    /**
+     * The same "already on screen for this post" guard for rows the host owns because the user
+     * picked them for the personal-avatar treatment. ColorOS re-runs updateIconRoundness for
+     * every visible row whenever any notification updates; a VPN notification reposting every
+     * second or two made WeChat's lock-screen 「avatar + badge」 composition get rewritten every
+     * couple of seconds and visibly flicker. Once the host's own picture for this postTime is in
+     * the slot there is nothing left to compose. A new post has a new postTime and composes as
+     * usual.
+     */
+    fun shouldSkipHostRoundnessForComposedAvatar(
+        hostAvatarOwned: Boolean,
+        isHostComposedArtwork: Boolean,
+        isRememberedCurrentArtwork: Boolean,
+        matchesCurrentPost: Boolean,
+    ): Boolean = hostAvatarOwned &&
+        isHostComposedArtwork &&
+        isRememberedCurrentArtwork &&
+        matchesCurrentPost
+
+    /**
      * Whether the user picked this package for the personal avatar. Surfaces that cannot tell
      * whether a given notification has an avatar (AOD reuses a drawable cached by notification key)
      * use this alone and keep the conservative, package-wide behaviour.

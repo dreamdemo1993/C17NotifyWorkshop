@@ -1,5 +1,28 @@
 # 更新日志
 
+## v1.7
+
+- **重启确认**：重启 SystemUI 时如果 MCS 正在运行，终止后最多等 3 秒确认 `com.heytap.mcs` 进程已退出，超时会明确提示（退出码 24），不再误报已重启。
+- **头像合成判定**：借用上游 `isHeaderBadgeComposite` 的结构确认（右侧头像 View 有图 + 包名在宿主 `systemui_icon_badge_packages` 名单）补强 v1.6 的跳过守卫；成员缺失时回退原类名判定。
+- **MCS 流体云**：增加可选的 `DownloadLiquidCardDisplayInfo.c(Uri)` 回调 Hook（MCS 版本没有该类时自动跳过，继续用 FileProvider 入口）；维护最多 128 条的已见图标 URI，配置变更且图标功能仍启用时重新应用主题图标。
+
+## v1.6
+
+- **下拉通知栏**：常驻系统通知（充电/进度类，约每 5 秒刷新）继续使用主题图标；采用上游 ColorOSNotifyIcon 的“模块已接管”守卫，模块写入主题图标后跳过宿主 `updateIconRoundness` 重绘，避免主题图标与原生图标反复切换造成闪烁。
+- **锁屏通知**：修复微信锁屏通知头像一直闪烁的问题；宿主已合成「头像 + 角标」且仍是同一帖子（`key + postTime` 相同）时，跳过被其他高频通知（如 Clash XF VPN 状态）带动的宿主 `updateIconRoundness` 重复合成；新消息或新头像仍正常刷新。
+- 微信等已选为“头像优先”的会话仍由宿主合成「头像 + 角标」，只在已合成且帖子未变时跳过冗余重绘。
+
+## v1.5
+
+- **重启入口**：点击“重启 SystemUI”时同步重启 `com.heytap.mcs`，让 MCS 流体云 Hook 立即加载新版本；未运行的 MCS 不会额外启动。
+- 重启结果提示和诊断日志补充 MCS 状态。
+
+## v1.4
+
+- **流体云**：恢复 `cache_images/app_icon_*` 的主题图标替换，软件商城大流体云和锁屏流体云重新使用主题图标。
+- 图标缓存改为“完整临时文件 + 原子替换”，避免 SystemUI 读取到半写 PNG 后出现整张卡片变黑、状态文字失去对比度的问题。
+- `business_cache_images` 的多应用卡片资源仍不改写。
+
 ## v1.3
 
 - **流体云**：修复旧版 v1.1 在 `cache_images` 留下的软件商城图标缓存；升级后首次启动 MCS 时同时清理 `cache_images` 中受保护包名的 `app_icon_*` 文件和整个 `business_cache_images` 的多应用大卡片缓存。

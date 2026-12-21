@@ -18,9 +18,12 @@ import com.c17.notify.workshop.hook.icon.ThemeIconProvider
 import com.c17.notify.workshop.hook.memberMissing
 import com.c17.notify.workshop.hook.runtimeFailure
 import com.c17.notify.workshop.rules.RuleStore
+import androidx.core.net.toUri
 import java.io.File
 import java.lang.reflect.Method
 import java.lang.reflect.Modifier
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 
 /**
  * ColorOS 流体云媒体内容服务 (MCS) creates ordinary Fluid Cloud app-icon PNG files in its
@@ -58,6 +61,13 @@ internal class McsFluidCloudHooks(
     @Volatile
     private var hostContext: Context? = appContext
 
+    /**
+     * Upstream McsHooker keeps every app-icon URI MCS has handed over so a later rule refresh can
+     * re-apply the icon without waiting for a new card. Bounded: a bound is what keeps the set
+     * from growing for the life of the MCS process.
+     */
+    private val seenIconUris = linkedSetOf<String>()
+
     private val configListener = SharedPreferences.OnSharedPreferenceChangeListener { prefs, key ->
         if (key == null || key == RuleStore.KEY_CONFIG_REVISION) {
             val config = runCatching { RuleStore.readModuleConfig(prefs) }.getOrNull()
@@ -67,6 +77,8 @@ internal class McsFluidCloudHooks(
                 lastEffectiveEnabled = enabled
                 if (previous != null && previous != enabled) {
                     clearCacheAndRestart()
+                } else if (previous != null && enabled) {
+                    refreshSeenIconUris()
                 }
             }
         }
@@ -157,6 +169,47 @@ internal class McsFluidCloudHooks(
             )
         }
 
+        // Upstream also hooks the download-card callback that saves the icon URI, so the rewrite
+        // happens before that card stores the URI. Optional: the class exists on some MCS builds
+        // only; the FileProvider hooks above remain the fallback.
+        val downloadCard = try {
+            Class.forName(DOWNLOAD_CARD_CLASS, false, classLoader)
+        } catch (_: Throwable) {
+            null
+        }
+        val downloadCardUriCallback = downloadCard?.declaredMethods?.firstOrNull { method ->
+            method.name == "c" &&
+                method.parameterCount == 1 &&
+                method.parameterTypes[0] == Uri::class.java
+        }?.apply { isAccessible = true }
+        if (downloadCardUriCallback != null) {
+            hooks.install(downloadCardUriCallback, "mcs.fluid_cloud.download_card_uri") { chain ->
+                val context = hostContext ?: appContext
+                val uri = chain.args.getOrNull(0) as? Uri
+                if (context != null && uri != null) {
+                    try {
+                        rewriteUri(context, uri)
+                    } catch (exception: Throwable) {
+                        diagnostics.runtimeFailure(
+                            scope = "mcs:fluid_cloud:download_card_uri",
+                            message = "改写 MCS 下载卡片图标失败，继续使用原图标",
+                            cause = exception,
+                        )
+                    }
+                }
+                chain.proceed()
+            }
+            installed++
+        } else {
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.McsFluidCloudProbe,
+                message = "当前 MCS 版本没有 DownloadLiquidCardDisplayInfo.c(Uri)，继续使用 FileProvider 入口改写",
+                attributes = mapOf("origin" to "download_card_probe", "found" to false),
+                occurrence = OccurrencePolicy.Once("$processName:mcs:fluid_cloud:download_card_probe"),
+            )
+        }
+
         registerConfigListener()
         reportProbe(found = true, installed = installed)
         applicationReady { context ->
@@ -214,6 +267,7 @@ internal class McsFluidCloudHooks(
         val name = uri.lastPathSegment ?: return
         if (!APP_ICON_FILE.matches(name)) return
         if (uri.pathSegments.any { it == "business_cache_images" }) return
+        rememberSeenIconUri(uri)
         val packageName = packageNameOf(context, name) ?: return
         // Only the single-app cache is an ordinary app-icon slot. business_cache_images is
         // consumed by MCS's multi-app download/update Fluid Cloud (notification_multi_app_down),
@@ -222,6 +276,50 @@ internal class McsFluidCloudHooks(
         val file = File(File(context.filesDir, "cache_images"), name)
             .takeIf { it.isFile } ?: return
         rewriteFile(context, file, packageName)
+    }
+
+    private fun rememberSeenIconUri(uri: Uri) {
+        val value = uri.toString()
+        synchronized(seenIconUris) {
+            seenIconUris.remove(value)
+            seenIconUris.add(value)
+            while (seenIconUris.size > MAX_SEEN_ICON_URIS) {
+                val iterator = seenIconUris.iterator()
+                if (!iterator.hasNext()) break
+                iterator.next()
+                iterator.remove()
+            }
+        }
+    }
+
+    /**
+     * A config change that keeps the icon feature enabled re-applies the theme icon to the URIs
+     * MCS has already handed over. The theme provider cache is cleared first so the new theme or
+     * rule is used; nothing is done for URIs whose file has since gone (rewriteUri checks).
+     */
+    private fun refreshSeenIconUris() {
+        val context = hostContext ?: appContext ?: return
+        val snapshot = synchronized(seenIconUris) { seenIconUris.toList() }
+        if (snapshot.isEmpty()) return
+        themeIcons.clearCache()
+        for (raw in snapshot) {
+            try {
+                rewriteUri(context, raw.toUri())
+            } catch (exception: Throwable) {
+                diagnostics.runtimeFailure(
+                    scope = "mcs:fluid_cloud:refresh_seen_uri",
+                    message = "重新应用已见过的 MCS 流体云图标失败，保留原图",
+                    cause = exception,
+                )
+            }
+        }
+        diagnostics.report(
+            level = DiagnosticLevel.Debug,
+            event = DiagnosticEvent.McsFluidCloudProbe,
+            message = "按新配置重新应用已见过的 MCS 流体云图标",
+            attributes = mapOf("origin" to "config_refresh", "count" to snapshot.size),
+            occurrence = OccurrencePolicy.RateLimited("$processName:mcs:fluid_cloud:refresh", 1_000L),
+        )
     }
 
     private fun rewriteFile(
@@ -236,10 +334,6 @@ internal class McsFluidCloudHooks(
             return
         }
         val packageName = knownPackageName ?: packageNameOf(context, file.name) ?: return
-        if (packageName in SKIP_PACKAGES) {
-            reportSkipped(file, packageName, "skip_package")
-            return
-        }
         val config = currentConfig() ?: return
         if (!effectiveEnabled(config)) return
         val bitmap = themeIcons.resolveByPackage(context, packageName)
@@ -264,8 +358,23 @@ internal class McsFluidCloudHooks(
         }
         synchronized(fileLock) {
             if (restarting) return
-            file.outputStream().use { stream ->
-                output.compress(Bitmap.CompressFormat.PNG, 100, stream)
+            // Do not truncate the icon file in place. SystemUI can open the previous URI while a
+            // large Fluid Cloud card is already drawing; a partial PNG made the whole card black
+            // and its status text lose contrast. Write a complete sibling and atomically replace
+            // the cache entry so readers see either the old complete image or the new complete one.
+            val temp = File(file.parentFile, ".${file.name}.${System.nanoTime()}.tmp")
+            try {
+                temp.outputStream().use { stream ->
+                    output.compress(Bitmap.CompressFormat.PNG, 100, stream)
+                }
+                Files.move(
+                    temp.toPath(),
+                    file.toPath(),
+                    StandardCopyOption.REPLACE_EXISTING,
+                    StandardCopyOption.ATOMIC_MOVE,
+                )
+            } finally {
+                if (temp.exists()) runCatching { temp.delete() }
             }
         }
         diagnostics.report(
@@ -276,6 +385,7 @@ internal class McsFluidCloudHooks(
                 "package" to packageName,
                 "sizePx" to sizePx,
                 "source" to "desktop_theme",
+                "atomic" to true,
             ),
             occurrence = OccurrencePolicy.RateLimited(
                 "$processName:mcs:fluid_cloud:applied:$packageName",
@@ -357,15 +467,13 @@ internal class McsFluidCloudHooks(
      * start; MCS will regenerate the original card artwork on the next request.
      */
     private fun clearLegacyFluidCloudCache(context: Context) {
-        val skippedEncodedPackages = SKIP_PACKAGES.map { it.replace('.', '_') }.toSet()
         var deleted = 0
         for (directoryName in listOf("cache_images", "business_cache_images")) {
             val directory = File(context.filesDir, directoryName)
             directory.listFiles()?.forEach { file ->
                 if (!file.isFile) return@forEach
-                val match = APP_ICON_FILE.matchEntire(file.name) ?: return@forEach
-                val shouldDelete = directoryName == "business_cache_images" ||
-                    match.groupValues[1] in skippedEncodedPackages
+                if (!APP_ICON_FILE.matches(file.name)) return@forEach
+                val shouldDelete = directoryName == "business_cache_images"
                 if (shouldDelete && runCatching { file.delete() }.getOrDefault(false)) {
                     deleted++
                 }
@@ -382,7 +490,9 @@ internal class McsFluidCloudHooks(
 
     private companion object {
         const val FILE_PROVIDER_CLASS = "com.heytap.mcs.liquid.image.FileProvider"
+        const val DOWNLOAD_CARD_CLASS =
+            "com.heytap.mcs.liquid.domain.download.cardinfo.DownloadLiquidCardDisplayInfo"
+        const val MAX_SEEN_ICON_URIS = 128
         val APP_ICON_FILE = Regex("app_icon_(.+)_v[0-9]+\\.png")
-        val SKIP_PACKAGES = setOf("com.heytap.market")
     }
 }
