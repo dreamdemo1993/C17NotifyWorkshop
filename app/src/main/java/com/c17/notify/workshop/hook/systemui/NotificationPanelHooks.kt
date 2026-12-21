@@ -2788,6 +2788,34 @@ internal class NotificationPanelHooks(
                         val moduleIcon = icon.drawable?.let { shown ->
                             headerIconClaims.isCurrentClaim(icon, sbn.key, shown)
                         } == true
+                        // The host normally composes avatars asynchronously, so a freshly bound
+                        // row shows the raw glyph for a moment. Pre-compose with the host's own
+                        // composer before this bind returns; the row then first draws with the
+                        // finished "avatar + badge" picture instead of exposing the native icon.
+                        // If the host composer is unavailable, fall back to a themed placeholder
+                        // and let the normal host pass overwrite it when it lands.
+                        val precomposed = if (hostComposedArtwork.get(sbn.key) == null) {
+                            composeHeaderAvatar(icon, wrapper, sbn, snapshot)
+                        } else {
+                            null
+                        }
+                        if (precomposed != null) {
+                            icon.clearColorFilter()
+                            icon.imageTintList = null
+                            icon.setImageDrawable(precomposed)
+                            rememberHostComposedArtwork(sbn.key, precomposed)
+                            headerIconClaims.claim(icon, sbn.key, precomposed)
+                        } else if (!moduleIcon && !slotHoldsHostArtwork(icon, sbn)) {
+                            val placeholder = runCatching {
+                                snapshot.resolver.resolvePanelThemeDrawable(icon.context, sbn)
+                            }.getOrNull()
+                            if (placeholder != null) {
+                                icon.clearColorFilter()
+                                icon.imageTintList = null
+                                icon.setImageDrawable(placeholder)
+                                headerIconClaims.claim(icon, sbn.key, placeholder)
+                            }
+                        }
                         diagnostics.report(
                             level = DiagnosticLevel.Debug,
                             event = DiagnosticEvent.HostAvatarYield,
