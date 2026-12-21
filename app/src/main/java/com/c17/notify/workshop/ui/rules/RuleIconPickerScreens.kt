@@ -197,8 +197,12 @@ internal fun InstalledAppPickerScreen(
     onSelect: (InstalledAppChoice) -> Unit,
     onBack: () -> Unit,
     title: String? = null,
+    subtitle: String? = null,
     searchHint: String? = null,
     emptyText: String? = null,
+    selectedPackage: String? = null,
+    selectedBadge: String? = null,
+    headerContent: (@Composable () -> Unit)? = null,
 ) {
     var query by remember { mutableStateOf("") }
     var searchExpanded by remember { mutableStateOf(false) }
@@ -225,6 +229,7 @@ internal fun InstalledAppPickerScreen(
             TopBarBackdropProvider(backdrop) {
                 AdaptiveTopAppBar(
                     title = title ?: stringResource(R.string.unadapted_app_picker_title),
+                    subtitle = subtitle.orEmpty(),
                     mistRoot = true,
                     mistBack = true,
                     scrollBehavior = scrollBehavior,
@@ -238,6 +243,9 @@ internal fun InstalledAppPickerScreen(
             contentPadding = paddingValues,
             overscrollEffect = null,
         ) {
+            if (headerContent != null) {
+                item { headerContent() }
+            }
             item {
                 SearchBar(
                     modifier = Modifier.padding(bottom = SearchBarDefaults.InsideMargin.width),
@@ -287,6 +295,16 @@ internal fun InstalledAppPickerScreen(
                         BasicComponent(
                             title = app.label.ifBlank { app.packageName },
                             summary = app.packageName,
+                            endActions = {
+                                if (selectedBadge != null && selectedPackage == app.packageName) {
+                                    Text(
+                                        text = selectedBadge,
+                                        style = MiuixTheme.textStyles.body2,
+                                        color = MiuixTheme.colorScheme.primary,
+                                        maxLines = 1,
+                                    )
+                                }
+                            },
                             onClick = { onSelect(app) },
                         )
                     }

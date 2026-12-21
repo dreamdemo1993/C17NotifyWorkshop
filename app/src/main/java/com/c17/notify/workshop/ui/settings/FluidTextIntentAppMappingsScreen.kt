@@ -3,6 +3,8 @@ package com.c17.notify.workshop.ui.settings
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -12,17 +14,21 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.res.stringResource
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.c17.notify.workshop.R
 import com.c17.notify.workshop.ui.component.AdaptiveTopAppBar
@@ -48,7 +54,10 @@ import java.util.Locale
 
 private sealed interface MappingPickerStage {
     data object Source : MappingPickerStage
-    data class Target(val sourcePackage: String) : MappingPickerStage
+    data class Target(
+        val sourcePackage: String,
+        val editing: Boolean = false,
+    ) : MappingPickerStage
 }
 
 /**
@@ -80,34 +89,78 @@ internal fun FluidTextIntentAppMappingsScreen(
 
     val stage = pickerStage
     if (stage != null) {
-        val title = when (stage) {
-            MappingPickerStage.Source -> stringResource(R.string.fluid_text_intent_mappings_pick_source_title)
-            is MappingPickerStage.Target -> stringResource(R.string.fluid_text_intent_mappings_pick_target_title)
-        }
-        InstalledAppPickerScreen(
-            apps = apps,
-            title = title,
-            searchHint = stringResource(R.string.fluid_text_intent_mappings_search_hint),
-            emptyText = stringResource(R.string.fluid_text_intent_mappings_pick_empty),
-            onBack = { pickerStage = null },
-            onSelect = { app ->
-                when (stage) {
-                    MappingPickerStage.Source -> {
-                        pickerStage = MappingPickerStage.Target(app.packageName)
+        val sourceStep = stage is MappingPickerStage.Source
+        val editing = stage is MappingPickerStage.Target && stage.editing
+        val sourcePackage = (stage as? MappingPickerStage.Target)?.sourcePackage
+        val sourceLabel = sourcePackage?.let { labelOf(apps, it) }
+        val currentTargetPackage = sourcePackage?.let { localMappings[it] }
+        val currentTargetLabel = currentTargetPackage?.let { labelOf(apps, it) }
+        // Each step gets its own picker state: a search typed while choosing the source app must
+        // not filter the replacement list (which also no longer contains the source app).
+        key(stage) {
+            InstalledAppPickerScreen(
+                apps = if (sourceStep) apps else apps.filter { it.packageName != sourcePackage },
+                title = stringResource(
+                    if (sourceStep) {
+                        R.string.fluid_text_intent_mappings_pick_source_title
+                    } else {
+                        R.string.fluid_text_intent_mappings_pick_target_title
                     }
-                    is MappingPickerStage.Target -> {
-                        val source = stage.sourcePackage
-                        val updated = if (app.packageName == source) {
-                            localMappings - source
-                        } else {
-                            localMappings + (source to app.packageName)
+                ),
+                subtitle = stringResource(
+                    if (sourceStep) {
+                        R.string.fluid_text_intent_mappings_pick_source_subtitle
+                    } else {
+                        R.string.fluid_text_intent_mappings_pick_target_subtitle
+                    }
+                ),
+                searchHint = stringResource(
+                    if (sourceStep) {
+                        R.string.fluid_text_intent_mappings_search_source_hint
+                    } else {
+                        R.string.fluid_text_intent_mappings_search_target_hint
+                    }
+                ),
+                emptyText = stringResource(R.string.fluid_text_intent_mappings_pick_empty),
+                selectedPackage = if (sourceStep) null else currentTargetPackage,
+                selectedBadge = stringResource(R.string.fluid_text_intent_mappings_current),
+                headerContent = {
+                    Column {
+                        MappingStepBar(activeStep = if (sourceStep) 1 else 2)
+                        if (!sourceStep && sourceLabel != null) {
+                            MappingTargetContextCard(
+                                sourceLabel = sourceLabel,
+                                editing = editing,
+                                currentTargetLabel = currentTargetLabel,
+                            )
                         }
-                        applyMappings(updated)
-                        pickerStage = null
                     }
-                }
-            },
-        )
+                },
+                onBack = {
+                    pickerStage = when (stage) {
+                        MappingPickerStage.Source -> null
+                        is MappingPickerStage.Target -> {
+                            if (stage.editing) null else MappingPickerStage.Source
+                        }
+                    }
+                },
+                onSelect = { app ->
+                    when (stage) {
+                        MappingPickerStage.Source -> {
+                            pickerStage = MappingPickerStage.Target(sourcePackage = app.packageName)
+                        }
+                        is MappingPickerStage.Target -> {
+                            // The source app itself is filtered out of this list; selecting the same
+                            // package used to remove the mapping silently and is no longer offered.
+                            if (app.packageName != stage.sourcePackage) {
+                                applyMappings(localMappings + (stage.sourcePackage to app.packageName))
+                            }
+                            pickerStage = null
+                        }
+                    }
+                },
+            )
+        }
         return
     }
 
@@ -257,7 +310,10 @@ internal fun FluidTextIntentAppMappingsScreen(
                                     TextButton(
                                         text = stringResource(R.string.fluid_text_intent_mappings_edit),
                                         onClick = {
-                                            pickerStage = MappingPickerStage.Target(entry.key)
+                                            pickerStage = MappingPickerStage.Target(
+                                                sourcePackage = entry.key,
+                                                editing = true,
+                                            )
                                         },
                                     )
                                     TextButton(
@@ -270,6 +326,124 @@ internal fun FluidTextIntentAppMappingsScreen(
                     }
                 }
             }
+        }
+    }
+}
+
+@Composable
+private fun MappingStepBar(activeStep: Int) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(top = 12.dp, bottom = 10.dp),
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        MappingStepPill(
+            step = "1",
+            text = stringResource(R.string.fluid_text_intent_mappings_step_source),
+            active = activeStep == 1,
+            modifier = Modifier.weight(1f),
+        )
+        MappingStepPill(
+            step = "2",
+            text = stringResource(R.string.fluid_text_intent_mappings_step_target),
+            active = activeStep == 2,
+            modifier = Modifier.weight(1f),
+        )
+    }
+}
+
+@Composable
+private fun MappingStepPill(
+    step: String,
+    text: String,
+    active: Boolean,
+    modifier: Modifier = Modifier,
+) {
+    val colors = LocalMistColors.current
+    val shape = RoundedCornerShape(14.dp)
+    Row(
+        modifier = modifier
+            .clip(shape)
+            .background(if (active) colors.accentSoft else colors.chipBackground)
+            .border(1.dp, if (active) colors.accent else colors.cardBorder, shape)
+            .padding(horizontal = 10.dp, vertical = 8.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        Text(
+            text = step,
+            style = MiuixTheme.textStyles.body2,
+            color = if (active) colors.accent else colors.subText,
+        )
+        Text(
+            text = text,
+            modifier = Modifier.padding(start = 6.dp),
+            style = MiuixTheme.textStyles.body2,
+            color = if (active) colors.accent else colors.subText,
+            maxLines = 1,
+        )
+    }
+}
+
+@Composable
+private fun MappingTargetContextCard(
+    sourceLabel: String,
+    editing: Boolean,
+    currentTargetLabel: String?,
+) {
+    Card(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 12.dp)
+            .padding(bottom = 10.dp),
+    ) {
+        Column(Modifier.fillMaxWidth().padding(16.dp)) {
+            if (editing) {
+                Text(
+                    text = stringResource(R.string.fluid_text_intent_mappings_context_editing),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.primary,
+                )
+            }
+            Text(
+                text = stringResource(R.string.fluid_text_intent_mappings_context_picked_source),
+                modifier = Modifier.padding(top = if (editing) 6.dp else 0.dp),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+            )
+            Text(
+                text = sourceLabel,
+                modifier = Modifier.padding(top = 2.dp),
+                style = MiuixTheme.textStyles.body1,
+                color = MiuixTheme.colorScheme.onSurface,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+            )
+            if (currentTargetLabel != null) {
+                Text(
+                    text = stringResource(
+                        R.string.fluid_text_intent_mappings_context_current_target,
+                        currentTargetLabel,
+                    ),
+                    modifier = Modifier.padding(top = 8.dp),
+                    style = MiuixTheme.textStyles.body2,
+                    color = MiuixTheme.colorScheme.onSurfaceVariantSummary,
+                )
+            }
+            Text(
+                text = stringResource(
+                    if (editing) {
+                        R.string.fluid_text_intent_mappings_context_reselect
+                    } else {
+                        R.string.fluid_text_intent_mappings_context_will_replace
+                    }
+                ),
+                modifier = Modifier.padding(top = 10.dp),
+                style = MiuixTheme.textStyles.body2,
+                color = MiuixTheme.colorScheme.primary,
+            )
         }
     }
 }
