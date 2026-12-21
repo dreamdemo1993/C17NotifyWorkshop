@@ -231,7 +231,6 @@ internal class NotificationIconResolver(
             ?.let { icon -> StatusBarIconRenderPlan(icon = icon, isColorable = true) }
     }
 
-    @Suppress("UNUSED_PARAMETER") // Kept in the signature: every panel caller already has the icon.
     fun resolvePanelIconPlan(
         context: Context,
         sbn: StatusBarNotification,
@@ -259,6 +258,16 @@ internal class NotificationIconResolver(
                 isOplusPush = sbn.isOplusPush(),
             )
         ) return@resolveOrFallback null
+        if (shouldPreserveCustomPanelIcon(context, sbn, originalSmallIcon)) {
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.PackageIconResolved,
+                message = "保留应用自带彩色通知图标：${sbn.packageName}",
+                attributes = mapOf("package" to sbn.packageName, "key" to sbn.key),
+                occurrence = OccurrencePolicy.Once("panel:preserve_custom_icon:${sbn.key}"),
+            )
+            return@resolveOrFallback null
+        }
         // This surface has exactly one source: [IconSurface.Panel] → [PolicyIconSource.DesktopTheme].
         // There is deliberately no rule-mask and no raw-small-icon fallback here. Both are
         // monochrome artworks meant for the status bar, where SystemUI tints them and draws its own
@@ -278,7 +287,6 @@ internal class NotificationIconResolver(
      * and never a contact avatar, so honouring the avatar here would only replace a themed icon with
      * the plain one. That row therefore keeps the configured icon source.
      */
-    @Suppress("UNUSED_PARAMETER") // Kept in the signature: every panel caller already has the icon.
     fun resolveGroupSummaryIconPlan(
         context: Context,
         sbn: StatusBarNotification,
@@ -308,9 +316,62 @@ internal class NotificationIconResolver(
                 isOplusPush = sbn.isOplusPush(),
             )
         ) return@resolveOrFallback null
+        if (shouldPreserveCustomPanelIcon(context, sbn, originalSmallIcon)) {
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.PackageIconResolved,
+                message = "保留自带聚合摘要图标：${sbn.packageName}",
+                attributes = mapOf("package" to sbn.packageName, "key" to sbn.key),
+                occurrence = OccurrencePolicy.Once("panel:preserve_custom_group:${sbn.key}"),
+            )
+            return@resolveOrFallback null
+        }
         resolveThemeIconReplacement(context, sbn, IconSurface.Panel)
             ?.toPanelIconRenderPlanOrNull(context, "panel")
     }
+
+    /**
+     * Mirrors upstream ColorOSNotifyIcon's custom-notification-icon decision. A colored
+     * notification small icon that is neither a configured rule target nor a launcher placeholder
+     * belongs to the app and must not be replaced by the desktop theme. Grayscale masks and
+     * explicit rule targets remain themeable.
+     */
+    private fun shouldPreserveCustomPanelIcon(
+        context: Context,
+        sbn: StatusBarNotification,
+        originalSmallIcon: Icon?,
+    ): Boolean {
+        val hasEnabledRule = rules[sbn.rulePackageName()]?.isEnabled == true
+        if (hasEnabledRule || sbn.isOplusPush()) return false
+        val drawable = runCatching {
+            originalSmallIcon?.loadDrawable(context)
+                ?: sbn.notification.smallIcon?.loadDrawable(context)
+        }.getOrNull() ?: return false
+        return NotificationIconPolicy.shouldPreserveCustomPanelIcon(
+            hasEnabledRule = false,
+            isOplusPush = false,
+            isLauncherSmallIcon = isLauncherSmallIcon(context, sbn, originalSmallIcon) ||
+                HostAvatarPresence.looksLikeLauncherIcon(context, sbn.packageName, drawable),
+            isGrayscaleIcon = NotificationIconMaskClassifier.isGrayscaleIcon(drawable),
+        )
+    }
+
+    /** Same source check as upstream's isLauncherSmallIcon: only a matching resource is certain. */
+    private fun isLauncherSmallIcon(
+        context: Context,
+        sbn: StatusBarNotification,
+        originalSmallIcon: Icon?,
+    ): Boolean = runCatching {
+        val icon = originalSmallIcon ?: sbn.notification.smallIcon ?: return@runCatching false
+        if (icon.type != Icon.TYPE_RESOURCE || icon.resPackage != sbn.packageName) {
+            return@runCatching false
+        }
+        val appInfo = context.packageManager.getApplicationInfo(sbn.packageName, 0)
+        // The public icon resource is enough for the upstream-style guard. roundIconRes is a
+        // hidden field and accessing it reflectively is blocked by Android's non-SDK policy;
+        // the visual launcher-icon comparison below covers round-icon builds.
+        appInfo.icon != 0 && icon.resId == appInfo.icon
+    }.getOrDefault(false)
 
     private fun resolveThemeIconReplacement(
         context: Context,

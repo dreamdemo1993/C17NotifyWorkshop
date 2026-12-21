@@ -1,5 +1,10 @@
 # 更新日志
 
+## v1.1
+
+- **通知图标**：采用上游 ColorOSNotifyIcon 的自定义图标判断：没有启用图标规则、且不是桌面图标占位的彩色自带通知图标保持原样，不再被主题图标覆盖；灰度通知遮罩仍继续主题化。
+- 修复 Nagram XF 等自带彩色通知图标的应用在通知栏被替换成主题图标的问题。
+
 ## v1.0
 
 **⚠️ 破坏性更新**：包名、Kotlin namespace 与 Xposed 入口已从 `com.c17.notify.replace` 统一改为 `com.c17.notify.workshop`。新版不会覆盖旧版，也不会继承旧版数据、映射、规则、主题设置或 LSPosed 作用域授权；请按 [release-notes/v1.0.md](release-notes/v1.0.md) 的升级步骤重新配置。

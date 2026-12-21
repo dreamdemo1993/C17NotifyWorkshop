@@ -93,6 +93,22 @@ internal object NotificationIconPolicy {
     ): Boolean = isAvatarPriorityPackage(config, packageName) && hostAvatarAvailable
 
     /**
+     * Upstream's notification-panel rule: a colored icon supplied by the app itself is not a
+     * monochrome notification mask, so leave it alone unless this row has an explicit icon rule,
+     * is an OPlus push, or is a confirmed launcher-icon placeholder. Grayscale masks still need
+     * the module because SystemUI would otherwise draw them as a flat silhouette.
+     */
+    fun shouldPreserveCustomPanelIcon(
+        hasEnabledRule: Boolean,
+        isOplusPush: Boolean,
+        isLauncherSmallIcon: Boolean,
+        isGrayscaleIcon: Boolean,
+    ): Boolean = !hasEnabledRule &&
+        !isOplusPush &&
+        !isLauncherSmallIcon &&
+        !isGrayscaleIcon
+
+    /**
      * Whether the user picked this package for the personal avatar. Surfaces that cannot tell
      * whether a given notification has an avatar (AOD reuses a drawable cached by notification key)
      * use this alone and keep the conservative, package-wide behaviour.

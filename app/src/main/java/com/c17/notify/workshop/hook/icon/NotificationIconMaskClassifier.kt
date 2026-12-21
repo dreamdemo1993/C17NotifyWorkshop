@@ -58,6 +58,41 @@ internal object NotificationIconMaskClassifier {
         else -> isMaskCompatibleRendered(drawable).toCompatibility()
     }
 
+    /**
+     * Upstream ContrastBitmapTool.isGrayscale equivalent: multi-color logos are app-owned
+     * artwork, while neutral single-color glyphs can be themed. Do not treat a single chromatic
+     * logo as a mask just because all of its visible pixels share one color.
+     */
+    fun isGrayscaleIcon(drawable: Drawable): Boolean = runCatching {
+        when (drawable) {
+            is AdaptiveIconDrawable -> false
+            is AnimationDrawable -> drawable.numberOfFrames > 0 && isGrayscaleIcon(drawable.getFrame(0))
+            is BitmapDrawable -> drawable.bitmap.config != Bitmap.Config.HARDWARE &&
+                isGrayscaleBitmap(drawable.bitmap)
+            else -> {
+                val width = drawable.intrinsicWidth.takeIf { it > 0 }?.coerceAtMost(64) ?: 64
+                val height = drawable.intrinsicHeight.takeIf { it > 0 }?.coerceAtMost(64) ?: 64
+                isGrayscaleBitmap(
+                    drawable.toBitmap(width = width, height = height, config = Bitmap.Config.ARGB_8888),
+                )
+            }
+        }
+    }.getOrDefault(false)
+
+    private fun isGrayscaleBitmap(bitmap: Bitmap): Boolean {
+        if (bitmap.width <= 0 || bitmap.height <= 0) return false
+        val pixels = IntArray(bitmap.width * bitmap.height)
+        bitmap.getPixels(pixels, 0, bitmap.width, 0, 0, bitmap.width, bitmap.height)
+        for (color in pixels) {
+            if ((color ushr 24 and 0xFF) < 50) continue
+            val r = color ushr 16 and 0xFF
+            val g = color ushr 8 and 0xFF
+            val b = color and 0xFF
+            if (abs(r - g) >= 20 || abs(r - b) >= 20 || abs(g - b) >= 20) return false
+        }
+        return true
+    }
+
     private fun isMaskCompatibleRendered(drawable: Drawable): Boolean {
         val size = fitWithinRenderBounds(
             intrinsicWidth = drawable.intrinsicWidth,

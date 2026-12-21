@@ -126,6 +126,42 @@ class NotificationIconPolicyTest {
     }
 
     @Test
+    fun `colored custom panel icons are preserved when there is no explicit rule`() {
+        assertTrue(
+            NotificationIconPolicy.shouldPreserveCustomPanelIcon(
+                hasEnabledRule = false,
+                isOplusPush = false,
+                isLauncherSmallIcon = false,
+                isGrayscaleIcon = false,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldPreserveCustomPanelIcon(
+                hasEnabledRule = true,
+                isOplusPush = false,
+                isLauncherSmallIcon = false,
+                isGrayscaleIcon = false,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldPreserveCustomPanelIcon(
+                hasEnabledRule = false,
+                isOplusPush = false,
+                isLauncherSmallIcon = true,
+                isGrayscaleIcon = false,
+            )
+        )
+        assertFalse(
+            NotificationIconPolicy.shouldPreserveCustomPanelIcon(
+                hasEnabledRule = false,
+                isOplusPush = false,
+                isLauncherSmallIcon = false,
+                isGrayscaleIcon = true,
+            )
+        )
+    }
+
+    @Test
     fun `desktop theme is resolved for the panel only while rules are enabled`() {
         assertTrue(
             NotificationIconPolicy.shouldResolveTheme(
