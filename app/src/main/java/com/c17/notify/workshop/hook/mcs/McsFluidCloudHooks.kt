@@ -161,7 +161,7 @@ internal class McsFluidCloudHooks(
         reportProbe(found = true, installed = installed)
         applicationReady { context ->
             hostContext = context
-            clearLegacyBusinessIconCache(context)
+            clearLegacyFluidCloudCache(context)
         }
     }
 
@@ -231,9 +231,15 @@ internal class McsFluidCloudHooks(
     ) {
         if (!file.isFile || !APP_ICON_FILE.matches(file.name)) return
         if (restarting) return
-        if (file.parentFile?.name == "business_cache_images") return
+        if (file.parentFile?.name == "business_cache_images") {
+            reportSkipped(file, knownPackageName, "business_cache_images")
+            return
+        }
         val packageName = knownPackageName ?: packageNameOf(context, file.name) ?: return
-        if (packageName in SKIP_PACKAGES) return
+        if (packageName in SKIP_PACKAGES) {
+            reportSkipped(file, packageName, "skip_package")
+            return
+        }
         val config = currentConfig() ?: return
         if (!effectiveEnabled(config)) return
         val bitmap = themeIcons.resolveByPackage(context, packageName)
@@ -323,18 +329,55 @@ internal class McsFluidCloudHooks(
         }, 150L)
     }
 
+    private fun reportSkipped(file: File, packageName: String?, reason: String) {
+        diagnostics.report(
+            level = DiagnosticLevel.Debug,
+            event = DiagnosticEvent.McsFluidCloudSkipped,
+            message = if (reason == "business_cache_images") {
+                "保留 MCS 多应用大流体云原始资源"
+            } else {
+                "跳过 MCS 流体云图标改写：应用在保护名单"
+            },
+            attributes = mapOf(
+                "reason" to reason,
+                "package" to (packageName ?: ""),
+                "file" to file.name,
+            ),
+            occurrence = OccurrencePolicy.RateLimited(
+                "$processName:mcs:fluid_cloud:skip:$reason:${packageName.orEmpty()}:${file.name}",
+                60_000L,
+            ),
+        )
+    }
+
     /**
      * Older builds overwrote business_cache_images/app_icon_* with the full-color desktop icon.
-     * Those cached files survive an app update, so remove them once per MCS process start; MCS
-     * will regenerate the original multi-app card artwork on the next request.
+     * They also wrote the software-store icon into cache_images, which the download card can keep
+     * consuming. Both stale forms survive an app update, so remove them once per MCS process
+     * start; MCS will regenerate the original card artwork on the next request.
      */
-    private fun clearLegacyBusinessIconCache(context: Context) {
-        val directory = File(context.filesDir, "business_cache_images")
-        directory.listFiles()?.forEach { file ->
-            if (file.isFile && APP_ICON_FILE.matches(file.name)) {
-                runCatching { file.delete() }
+    private fun clearLegacyFluidCloudCache(context: Context) {
+        val skippedEncodedPackages = SKIP_PACKAGES.map { it.replace('.', '_') }.toSet()
+        var deleted = 0
+        for (directoryName in listOf("cache_images", "business_cache_images")) {
+            val directory = File(context.filesDir, directoryName)
+            directory.listFiles()?.forEach { file ->
+                if (!file.isFile) return@forEach
+                val match = APP_ICON_FILE.matchEntire(file.name) ?: return@forEach
+                val shouldDelete = directoryName == "business_cache_images" ||
+                    match.groupValues[1] in skippedEncodedPackages
+                if (shouldDelete && runCatching { file.delete() }.getOrDefault(false)) {
+                    deleted++
+                }
             }
         }
+        diagnostics.report(
+            level = DiagnosticLevel.Info,
+            event = DiagnosticEvent.McsFluidCloudProbe,
+            message = "已清理旧版 MCS 流体云大卡片图标缓存",
+            attributes = mapOf("origin" to "legacy_cache_cleanup", "deleted" to deleted),
+            occurrence = OccurrencePolicy.Once("$processName:mcs:fluid_cloud:legacy_cleanup"),
+        )
     }
 
     private companion object {
