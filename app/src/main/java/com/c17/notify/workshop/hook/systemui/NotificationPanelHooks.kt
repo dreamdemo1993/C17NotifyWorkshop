@@ -2214,21 +2214,22 @@ internal class NotificationPanelHooks(
             } else {
                 null
             }
-            val hostCompositeConfirmed = if (headerIconView != null && rowSbn != null) {
-                confirmHostBadgeComposite(extension, wrapper, rowSbn) ?: true
-            } else {
-                true
-            }
+            // v1.6 evidence only: the DrawableWithBadge class, the remembered artwork identity
+            // and the same postTime. v1.7's structural confirmation must NOT veto this decision;
+            // it can answer false for a real host composition (field / list differences), which
+            // disabled the guard and brought the repeated updateIconRoundness back.
             val hostAvatarAlreadyComposed = headerIconView != null && rowSbn != null &&
-                isHostAvatarAlreadyComposed(headerIconView, rowSbn, hostCompositeConfirmed)
+                isHostAvatarAlreadyComposed(headerIconView, rowSbn)
             val moduleOwnedThemed = !hostAvatarAlreadyComposed &&
                 headerIconView != null && rowSbn != null &&
-                isModuleOwnedThemedHeaderIcon(
-                    headerIconView,
-                    rowSbn,
-                    themedSnapshot,
-                    hostCompositeConfirmed,
-                )
+                isModuleOwnedThemedHeaderIcon(headerIconView, rowSbn, themedSnapshot)
+            if (headerIconView != null && rowSbn != null &&
+                !hostAvatarAlreadyComposed &&
+                themedSnapshot.resolver.shouldKeepNativePanelAvatar(rowSbn) &&
+                isHostComposedIcon(headerIconView.drawable)
+            ) {
+                reportHostAvatarGuardMiss(extension, wrapper, headerIconView, rowSbn)
+            }
             if ((hostAvatarAlreadyComposed || moduleOwnedThemed) && rowSbn != null) {
                 if (previousBadgeRow != null) headerBadgeRow.set(previousBadgeRow) else headerBadgeRow.remove()
                 diagnostics.report(
@@ -2280,19 +2281,17 @@ internal class NotificationPanelHooks(
      * drawable the module claimed for this notification and the host does not own the avatar
      * composition for the row. A host-composed `DrawableWithBadge` is never module-owned, and a
      * package picked for the personal avatar is left to the host's own `updateIconRoundness`.
-     * [hostCompositeConfirmed] is the structural confirmation from [confirmHostBadgeComposite].
      */
     private fun isModuleOwnedThemedHeaderIcon(
         iconView: ImageView,
         sbn: StatusBarNotification,
         snapshot: RuntimeSnapshot,
-        hostCompositeConfirmed: Boolean,
     ): Boolean {
         val shown = iconView.drawable ?: return false
         return NotificationIconPolicy.shouldSkipHostRoundnessForThemedIcon(
             themeIconsEnabled = snapshot.resolver.panelThemeIconsEnabled(),
             hostAvatarOwned = snapshot.resolver.shouldKeepNativePanelAvatar(sbn),
-            isHostComposedArtwork = hostCompositeConfirmed && isHostComposedIcon(shown),
+            isHostComposedArtwork = isHostComposedIcon(shown),
             isCurrentModuleClaim = headerIconClaims.isCurrentClaim(iconView, sbn.key, shown),
         )
     }
@@ -2312,14 +2311,48 @@ internal class NotificationPanelHooks(
     private fun isHostAvatarAlreadyComposed(
         iconView: ImageView,
         sbn: StatusBarNotification,
-        hostCompositeConfirmed: Boolean,
     ): Boolean {
         val shown = iconView.drawable ?: return false
         return NotificationIconPolicy.shouldSkipHostRoundnessForComposedAvatar(
             hostAvatarOwned = configuration.snapshot.resolver.shouldKeepNativePanelAvatar(sbn),
-            isHostComposedArtwork = hostCompositeConfirmed && isHostComposedIcon(shown),
+            isHostComposedArtwork = isHostComposedIcon(shown),
             isRememberedCurrentArtwork = shown === hostComposedArtwork.get(sbn.key),
             matchesCurrentPost = hostComposedPostTimes[sbn.key] == sbn.postTime,
+        )
+    }
+
+    /**
+     * The avatar-composition guard was not taken even though the row owns an avatar and the slot
+     * holds a host `DrawableWithBadge`. Logs every evidence value (rate-limited per key) so a
+     * missing skip can be diagnosed without guessing which condition failed.
+     */
+    private fun reportHostAvatarGuardMiss(
+        extension: Any?,
+        wrapper: Any?,
+        iconView: ImageView,
+        sbn: StatusBarNotification,
+    ) {
+        val shown = iconView.drawable
+        val structure = runCatching {
+            confirmHostBadgeComposite(extension, wrapper, sbn)
+        }.getOrNull()
+        diagnostics.report(
+            level = DiagnosticLevel.Debug,
+            event = DiagnosticEvent.IconReapplied,
+            message = "头像合成守卫未命中：宿主已写出合成图，但守卫条件不满足",
+            attributes = mapOf(
+                "package" to sbn.packageName,
+                "key" to sbn.key,
+                "hostAvatarOwned" to true,
+                "hostComposedClass" to isHostComposedIcon(shown),
+                "rememberedMatch" to (shown != null && shown === hostComposedArtwork.get(sbn.key)),
+                "postTimeMatch" to (hostComposedPostTimes[sbn.key] == sbn.postTime),
+                "structureConfirm" to (structure?.toString() ?: "unknown"),
+            ),
+            occurrence = OccurrencePolicy.RateLimited(
+                "panel:roundness_avatar_guard_miss:${sbn.key}",
+                60_000L,
+            ),
         )
     }
 
@@ -2339,11 +2372,9 @@ internal class NotificationPanelHooks(
     }
 
     /**
-     * Upstream `isHeaderBadgeComposite()` as a confirmation, not a replacement of the
-     * DrawableWithBadge class check: the wrapper must expose a right-icon drawable and the
-     * package must be in the host's own badge list. Returns null when this build does not expose
-     * the members, or the row is the conversation template (which has its own composition path),
-     * so callers keep the previous class-name-only decision.
+     * Upstream `isHeaderBadgeComposite()` as diagnostic evidence only. v1.7 used this to veto the
+     * v1.6 skip guard, but a false answer for a real host composition disabled the guard; it is
+     * now recorded in [reportHostAvatarGuardMiss] and no longer changes the decision.
      */
     private fun confirmHostBadgeComposite(
         extension: Any?,
