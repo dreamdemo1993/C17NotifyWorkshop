@@ -107,13 +107,6 @@ internal fun FluidTextIntentAppMappingsScreen(
                         R.string.fluid_text_intent_mappings_pick_target_title
                     }
                 ),
-                subtitle = stringResource(
-                    if (sourceStep) {
-                        R.string.fluid_text_intent_mappings_pick_source_subtitle
-                    } else {
-                        R.string.fluid_text_intent_mappings_pick_target_subtitle
-                    }
-                ),
                 searchHint = stringResource(
                     if (sourceStep) {
                         R.string.fluid_text_intent_mappings_search_source_hint

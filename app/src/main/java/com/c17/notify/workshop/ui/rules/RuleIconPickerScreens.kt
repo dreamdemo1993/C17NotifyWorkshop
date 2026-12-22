@@ -197,7 +197,6 @@ internal fun InstalledAppPickerScreen(
     onSelect: (InstalledAppChoice) -> Unit,
     onBack: () -> Unit,
     title: String? = null,
-    subtitle: String? = null,
     searchHint: String? = null,
     emptyText: String? = null,
     selectedPackage: String? = null,
@@ -229,7 +228,6 @@ internal fun InstalledAppPickerScreen(
             TopBarBackdropProvider(backdrop) {
                 AdaptiveTopAppBar(
                     title = title ?: stringResource(R.string.unadapted_app_picker_title),
-                    subtitle = subtitle.orEmpty(),
                     mistRoot = true,
                     mistBack = true,
                     scrollBehavior = scrollBehavior,
