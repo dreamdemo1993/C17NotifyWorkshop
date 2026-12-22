@@ -275,15 +275,7 @@ class HomeActivity : ComponentActivity() {
     private fun restartSystemUiDirectly(onShowMessage: (String) -> Unit) {
         SystemUiRestarter.restartSystemUi { result ->
             result.onSuccess { outcome ->
-                onShowMessage(
-                    getString(
-                        if (outcome.gameAssistantRestarted) {
-                            R.string.message_restart_requested_with_games
-                        } else {
-                            R.string.message_restart_requested
-                        }
-                    )
-                )
+                onShowMessage(getString(restartRequestedMessageRes(outcome)))
             }.onFailure {
                 val userMessage = (it as? SystemUiRestarter.RestartFailure)?.userMessage
                     ?: getString(R.string.message_restart_failed_generic)
