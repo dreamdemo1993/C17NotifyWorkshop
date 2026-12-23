@@ -90,6 +90,9 @@ internal class NotificationIconResolver(
     fun panelThemeIconsEnabled(): Boolean =
         NotificationIconPolicy.shouldResolveTheme(policyConfig, IconSurface.Panel)
 
+    /** Changes whenever the theme icon cache is cleared (theme/config switch). */
+    internal fun themeCacheGeneration(): Long = themeIcons.cacheGeneration
+
     fun shouldProcessPanelNotification(context: Context, sbn: StatusBarNotification): Boolean =
         NotificationIconPolicy.shouldProcessPanel(
             config = policyConfig,

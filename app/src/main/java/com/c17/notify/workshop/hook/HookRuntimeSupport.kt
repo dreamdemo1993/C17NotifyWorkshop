@@ -144,6 +144,7 @@ private val TRACED_EVENTS = setOf(
     // actually expose" — the class name moved in 17.99 and the release log has to say where.
     DiagnosticEvent.HostAvatarProbe,
     DiagnosticEvent.IconReapplied,
+    DiagnosticEvent.PublicIconStability,
     DiagnosticEvent.PackageIconResolved,
     // Rate-limited to one line per reason per minute, and the only record that tells "the row was
     // never reached" apart from "we wrote and the host took the icon back".

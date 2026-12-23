@@ -133,10 +133,15 @@ internal class ThemeIconProvider(
         null
     }
 
+    @Volatile
+    var cacheGeneration: Long = 0L
+        private set
+
     fun clearCache() {
         synchronized(cache) {
             cache.evictAll()
         }
+        cacheGeneration++
     }
 
     private fun cachedEntry(key: CacheKey): CacheEntry? =

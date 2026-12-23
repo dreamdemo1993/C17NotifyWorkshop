@@ -253,6 +253,9 @@ internal object PanelTiming {
     /** Repair interval once the guard is past its logged burst, to keep repaints bounded. */
     const val TAKEOVER_QUIET_INTERVAL_MILLIS = 200L
 
+    /** A public-icon guard reports one aggregate line per active window, never per frame. */
+    const val PUBLIC_ICON_STATS_INTERVAL_MILLIS = 10_000L
+
     /**
      * Retry ladder for a group summary that bound before its theme icon was ready. The engine returns
      * a blank sheet for a second or two after the shade opens, so the first resolve finds nothing;

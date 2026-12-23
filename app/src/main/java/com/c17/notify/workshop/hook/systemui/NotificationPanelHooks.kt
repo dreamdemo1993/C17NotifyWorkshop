@@ -55,6 +55,7 @@ import com.c17.notify.workshop.hook.systemui.PanelTiming.PANEL_RETRY_DELAY_MILLI
 import com.c17.notify.workshop.hook.systemui.PanelTiming.PLACEHOLDER_PROBE_MILLIS
 import com.c17.notify.workshop.hook.systemui.PanelTiming.PROVISIONAL_DEMOTE_AFTER_MILLIS
 import com.c17.notify.workshop.hook.systemui.PanelTiming.PROVISIONAL_UPDATE_GRACE_MILLIS
+import com.c17.notify.workshop.hook.systemui.PanelTiming.PUBLIC_ICON_STATS_INTERVAL_MILLIS
 import com.c17.notify.workshop.hook.systemui.PanelTiming.ROW_DRAW_RETRY_INTERVAL_MILLIS
 import com.c17.notify.workshop.hook.systemui.PanelTiming.SETTLED_AVATAR_LADDER_MILLIS
 import com.c17.notify.workshop.hook.systemui.PanelTiming.STACK_SWEEP_INTERVAL_MILLIS
@@ -296,6 +297,9 @@ internal class NotificationPanelHooks(
                 // again after the next frames — the icon may not exist on the first pass yet.
                 applyHiddenContentIcon(row)
                 if (changed && !isShowingPublicLayout(row)) {
+                    // The public layout is not drawn any more; drop its listener and pending
+                    // summary instead of leaving a stale guard attached to an invisible view.
+                    stopPublicIconGuard(row)
                     reapplyAfterLeavingPublicForm(row)
                 }
                 if (flag != false) (row as? View)?.let { view ->
@@ -679,26 +683,30 @@ internal class NotificationPanelHooks(
                 )
                 return false
             }
-            val drawable = snapshot.resolver.resolvePanelThemeDrawable(iconView.context, sbn) ?: return false
-            if (!configuration.isCurrent(snapshot)) return false
-            iconView.background = null
-            iconView.foreground = null
-            iconView.imageTintList = null
-            iconView.clearColorFilter()
-            iconView.setImageDrawable(drawable)
-            // The slot has no guard or timed verify (unlike the header path), so a host repaint
-            // after this write — ColorOS empties the public icon when it re-binds the redacted
-            // layout, which is the blank white block while a row is collapsed (2026-12-18 17:51,
-            // Installer X) — stayed until the row expanded into the private header. Watch it.
-            guardPublicIcon(iconView, row, sbn, snapshot)
-            diagnostics.report(
-                level = DiagnosticLevel.Info,
-                event = DiagnosticEvent.PackageIconResolved,
-                message = "角标诊断：$packageName 隐藏通知内容形态（公开视图）已替换为主题图标",
-                attributes = mapOf("package" to packageName),
-                occurrence = OccurrencePolicy.Once("hidden_content_replaced:$packageName"),
-            )
-            return true
+            val existing = publicIconGuards[iconView]
+            val guard = if (existing != null && existing.isBoundTo(sbn.key)) {
+                existing
+            } else {
+                PublicIconGuard(iconView, row, sbn, snapshot, iconView.drawable).also { created ->
+                    publicIconGuards.put(iconView, created)?.stop()
+                    created.start()
+                }
+            }
+            // One guard owns every pass for this public icon view. Reusing it is what turns a
+            // repeated `setHideSensitive` callback after an unrelated notification refresh into
+            // a cheap identity check: no second resolve, style reset or setImageDrawable while
+            // the verified theme is already displayed.
+            val applied = guard.refreshBinding(row, sbn, snapshot)
+            if (applied) {
+                diagnostics.report(
+                    level = DiagnosticLevel.Info,
+                    event = DiagnosticEvent.PackageIconResolved,
+                    message = "角标诊断：$packageName 隐藏通知内容形态（公开视图）已替换为主题图标",
+                    attributes = mapOf("package" to packageName),
+                    occurrence = OccurrencePolicy.Once("hidden_content_replaced:$packageName"),
+                )
+            }
+            return applied
         } catch (exception: Throwable) {
             diagnostics.runtimeFailure(
                 scope = "panel:hidden_content_icon",
@@ -716,43 +724,32 @@ internal class NotificationPanelHooks(
         return if (id != 0) findViewById(id) else null
     }
 
-    /** Public-layout icon guards; one per icon view, so a re-run restarts the existing one. */
+    /** Public-layout icon guards; one per icon view, so a re-run reuses the existing one. */
     private val publicIconGuards = java.util.WeakHashMap<ImageView, PublicIconGuard>()
+    private var publicIconGuardSequence = 0
+
+    /**
+     * Removes the public-layout guard when the row stops rendering its redacted layout (unlock,
+     * expansion, reuse). `setHideSensitive` fires before the next bind; this closes the window in
+     * which an invisible public view would otherwise keep its pre-draw listener.
+     */
+    private fun stopPublicIconGuard(row: Any) {
+        val layout = members.rowGetPublicLayout?.invoke(row) as? View ?: return
+        val icon = layout.findPublicIcon() ?: return
+        publicIconGuards[icon]?.stop()
+    }
 
     /**
      * Keeps the theme icon in the redacted ("隐藏通知内容") layout of a collapsed row.
      *
-     * [applyHiddenContentIcon] writes the theme icon once, when `setHideSensitive` runs, and
-     * nothing looks at the view again. The host, however, re-binds that public layout on its own
-     * later passes (a shade re-layout, a content update, the first real bind after the row was
-     * inflated 0x0) and puts its own artwork back — for a row without a large icon that is the
-     * white monochrome sheet, seen as a blank white block while the notification is collapsed. The
-     * same row shows the themed icon once expanded, because the private header goes through
-     * [applyPanelIcon] and its [HeaderPlaceholderGuard].
+     * The guard caches the last successfully written themed drawable. When the host repaints the
+     * public slot with its own app icon, blank sheet or monochrome mask, that cached artwork is
+     * restored before the frame draws without paying for another theme lookup. Theme/config
+     * changes invalidate the cache; retry bounds apply only when a real lookup is needed.
      *
-     * The guard only steps in when the host put a placeholder back (blank sheet / monochrome mask
-     * / the raw small icon); anything else — a photo the host composed — is left alone. One
-     * cheap identity/tint check per stable frame, with periodic row ownership checks.
+     * Anything not recognised as a placeholder (a host-composed contact photo) is still left
+     * alone. Ownership is rechecked periodically; the stable path writes nothing.
      */
-    private fun guardPublicIcon(
-        icon: ImageView,
-        row: Any,
-        sbn: StatusBarNotification,
-        snapshot: RuntimeSnapshot,
-    ) {
-        val existing = publicIconGuards[icon]
-        if (existing != null && existing.sbn.key == sbn.key && !existing.isStopped()) {
-            existing.rearm(row, sbn, snapshot, icon.drawable)
-            return
-        }
-        publicIconGuards.put(icon, PublicIconGuard(icon, row, sbn, snapshot, icon.drawable))?.stop()
-        val guard = publicIconGuards[icon] ?: return
-        guard.start()
-        // Catches up the current frame at once: the view may have been re-inflated since the
-        // guard stopped and already show the host's placeholder while the shade is idle.
-        guard.checkNow()
-    }
-
     private inner class PublicIconGuard(
         private val icon: ImageView,
         private var row: Any,
@@ -761,13 +758,20 @@ internal class NotificationPanelHooks(
         initial: Drawable?,
     ) : ViewTreeObserver.OnPreDrawListener, View.OnAttachStateChangeListener {
 
+        private val guardId = ++publicIconGuardSequence
         private var observer: ViewTreeObserver? = null
         private val artwork = PublicIconState(initial)
+        private var themeGeneration = snapshot.resolver.themeCacheGeneration()
         private var checkRowAt = 0L
         private var retryAt = 0L
-        private var repairs = 0
-        private var lastRepairAt = 0L
+        private var needsThemeRefresh = false
         private var stopped = false
+        private val stats = PublicIconGuardStats()
+        private var summaryScheduled = false
+        private val summaryRunnable = Runnable {
+            summaryScheduled = false
+            if (!stopped) reportSummary("periodic")
+        }
 
         fun start() {
             observer = icon.viewTreeObserver
@@ -775,32 +779,170 @@ internal class NotificationPanelHooks(
             icon.addOnAttachStateChangeListener(this)
         }
 
-        fun rearm(row: Any, sbn: StatusBarNotification, snapshot: RuntimeSnapshot, writtenNow: Drawable?) {
+        fun isBoundTo(key: String): Boolean = !stopped && sbn.key == key
+
+        /**
+         * Called from every bind-time pass for this public icon view. Returns true when the
+         * verified themed artwork is on screen afterwards.
+         */
+        fun refreshBinding(
+            row: Any,
+            sbn: StatusBarNotification,
+            snapshot: RuntimeSnapshot,
+        ): Boolean {
+            if (stopped) return false
+            stats.bindings++
+            noteActivity()
+            if (this.sbn.key != sbn.key) return false
+            var invalidated = false
+            if (this.snapshot !== snapshot) {
+                this.snapshot = snapshot
+                invalidated = true
+            }
+            if (themeGenerationChanged()) invalidated = true
             this.row = row
             this.sbn = sbn
-            this.snapshot = snapshot
-            artwork.remember(writtenNow, moduleArtwork = true)
-            checkRowAt = 0L
-            retryAt = 0L
+            if (invalidated) {
+                artwork.forgetVerifiedTheme()
+                needsThemeRefresh = true
+                retryAt = 0L
+                checkRowAt = 0L
+            }
+            return applyFromBindingNow()
         }
 
         fun stop() {
             if (stopped) return
             stopped = true
+            icon.removeCallbacks(summaryRunnable)
             runCatching { observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this) }
             runCatching { icon.removeOnAttachStateChangeListener(this) }
             if (publicIconGuards[icon] === this) publicIconGuards.remove(icon)
+            reportSummary("stopped")
         }
 
-        fun isStopped(): Boolean = stopped
+        private fun noteActivity() {
+            if (summaryScheduled || stopped) return
+            summaryScheduled = icon.postDelayed(summaryRunnable, PUBLIC_ICON_STATS_INTERVAL_MILLIS)
+        }
 
-        /** Runs the check outside a draw pass (on the main thread, right after a write). */
-        fun checkNow() {
-            try {
-                onPublicPreDraw()
-            } catch (throwable: Throwable) {
-                reportCallbackFailure("panel:public_icon_predraw", throwable)
+        private fun themeGenerationChanged(): Boolean {
+            val generation = snapshot.resolver.themeCacheGeneration()
+            if (generation == themeGeneration) return false
+            themeGeneration = generation
+            return true
+        }
+
+        private fun iconTinted(current: Drawable?): Boolean =
+            icon.imageTintList != null || icon.colorFilter != null || current?.colorFilter != null
+
+        private fun reportSummary(reason: String) {
+            if (!stats.hasActivity()) return
+            val attributes = linkedMapOf<String, Any?>(
+                "package" to sbn.packageName,
+                "view" to guardId,
+                "reason" to reason,
+            )
+            attributes.putAll(stats.snapshotAndReset())
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.PublicIconStability,
+                message = "锁屏公开视图图标守卫统计",
+                attributes = attributes,
+                occurrence = OccurrencePolicy.Always,
+            )
+        }
+
+        private fun reportRepair(action: PublicIconState.Action, current: Drawable?, path: String) {
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.IconReapplied,
+                message = "隐藏通知内容形态（公开视图）图标被宿主换回占位图，补铺主题图标",
+                attributes = mapOf(
+                    "package" to sbn.packageName,
+                    "view" to guardId,
+                    "path" to path,
+                    "action" to action.name,
+                    "art" to (current?.javaClass?.simpleName ?: "empty"),
+                ),
+                occurrence = OccurrencePolicy.RateLimited(
+                    "panel:public_guard_repair:$guardId",
+                    1_000L,
+                ),
+            )
+        }
+
+        private fun writeTheme(themed: Drawable, now: Long, path: String) {
+            icon.background = null
+            icon.foreground = null
+            icon.imageTintList = null
+            icon.clearColorFilter()
+            icon.setImageDrawable(themed)
+            artwork.rememberVerifiedTheme(themed)
+            needsThemeRefresh = false
+            retryAt = 0L
+            checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+            stats.themeWrites++
+            if (path == "cached") stats.cacheRestores++
+            noteActivity()
+        }
+
+        private fun resolveThemeAndWrite(now: Long): Boolean {
+            if (!configuration.isCurrent(snapshot)) return false
+            retryAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+            stats.themeResolves++
+            noteActivity()
+            val themed = snapshot.resolver.resolvePanelThemeDrawable(icon.context, sbn) ?: return false
+            // A themed icon that is itself a flat sheet would be no better than the placeholder.
+            if (HostAvatarPresence.looksBlank(themed) || HostAvatarPresence.looksLikeMonochromeMask(themed)) {
+                return false
             }
+            if (!configuration.isCurrent(snapshot)) return false
+            writeTheme(themed, now, path = "resolved")
+            return true
+        }
+
+        /**
+         * Bind-time path. It keeps the historical contract of replacing whatever is in the public
+         * slot (the public layout is supposed to show the theme icon), while a stable verified
+         * icon short-circuits before any resolution or write.
+         */
+        private fun applyFromBindingNow(): Boolean {
+            if (!configuration.isCurrent(snapshot)) {
+                snapshot = configuration.snapshot
+                artwork.forgetVerifiedTheme()
+                needsThemeRefresh = true
+                retryAt = 0L
+            }
+            if (themeGenerationChanged()) {
+                artwork.forgetVerifiedTheme()
+                needsThemeRefresh = true
+                retryAt = 0L
+            }
+            if (!snapshot.config.panelIconReplacementEnabled || !snapshot.resolver.panelThemeIconsEnabled()) {
+                stop()
+                return false
+            }
+            val now = SystemClock.uptimeMillis()
+            val current = icon.drawable
+            if (!needsThemeRefresh && artwork.isVerifiedThemeShown(current, iconTinted(current))) {
+                stats.identicalSkips++
+                retryAt = 0L
+                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+                noteActivity()
+                return true
+            }
+            if (artwork.verifiedTheme == null && now < retryAt) {
+                stats.cooldownWaits++
+                noteActivity()
+                return false
+            }
+            val cached = artwork.verifiedTheme
+            if (cached != null) {
+                writeTheme(cached, now, path = "cached")
+                return true
+            }
+            return resolveThemeAndWrite(now)
         }
 
         override fun onPreDraw(): Boolean = try {
@@ -812,81 +954,87 @@ internal class NotificationPanelHooks(
 
         private fun onPublicPreDraw(): Boolean {
             if (stopped) return true
+            stats.callbacks++
+            noteActivity()
             if (!icon.isAttachedToWindow) return true
+            var invalidated = false
             if (!configuration.isCurrent(snapshot)) {
                 snapshot = configuration.snapshot
+                invalidated = true
+            }
+            if (themeGenerationChanged()) invalidated = true
+            if (invalidated) {
+                artwork.forgetVerifiedTheme()
+                needsThemeRefresh = true
+                retryAt = 0L
+                checkRowAt = 0L
             }
             if (!snapshot.config.panelIconReplacementEnabled || !snapshot.resolver.panelThemeIconsEnabled()) {
                 stop()
                 return true
             }
-            val current = icon.drawable
+            // Clearing the verified cache (theme/config change) must force a fresh resolve even
+            // when the stale theme drawable is still the last artwork we remember: otherwise the
+            // identity check would happily keep the old theme forever.
+            val forceRepair = needsThemeRefresh
             val now = SystemClock.uptimeMillis()
-            val action = artwork.action(
-                current,
-                tinted = icon.imageTintList != null || icon.colorFilter != null || current?.colorFilter != null,
-            )
-            if (action == PublicIconState.Action.Keep && now < checkRowAt) return true
-            if (now < retryAt) return true
-            // A temporarily missing entry or failed theme lookup must not trigger a hot retry loop.
+            val current = icon.drawable
+            val tinted = iconTinted(current)
+            if (artwork.isVerifiedThemeShown(current, tinted)) {
+                if (now < checkRowAt) return true
+                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+                val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return true
+                if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
+                    stats.staleDrops++
+                    stop()
+                    return true
+                }
+                sbn = latest
+                retryAt = 0L
+                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+                return true
+            }
+            val action = artwork.action(current, tinted)
+            if (!forceRepair && action == PublicIconState.Action.Keep && now < checkRowAt) return true
+            if (now < retryAt) {
+                stats.cooldownWaits++
+                return true
+            }
             retryAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
             val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return true
-            // The row is being reused for another notification, or its public layout is going
-            // away (the row expanded, or the user unlocked): the header path owns the slot now.
             if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
+                stats.staleDrops++
                 stop()
                 return true
             }
             sbn = latest
             checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-            if (action == PublicIconState.Action.Keep) {
+            if (!forceRepair && action == PublicIconState.Action.Keep) {
                 retryAt = 0L
                 return true
             }
-            if (repairs >= MAX_GROUP_ICON_TAKEOVERS &&
-                now - lastRepairAt < TAKEOVER_QUIET_INTERVAL_MILLIS
-            ) {
-                return true
-            }
-            val themed = snapshot.resolver.resolvePanelThemeDrawable(icon.context, sbn)
-                ?: return true
-            // A themed icon that is itself a flat sheet would be no better than the placeholder.
-            if (HostAvatarPresence.looksBlank(themed) || HostAvatarPresence.looksLikeMonochromeMask(themed)) {
-                return true
-            }
-            val placeholder = action == PublicIconState.Action.Repair || current == null ||
+            val placeholder = forceRepair || action == PublicIconState.Action.Repair || current == null ||
                 HostAvatarPresence.looksBlank(current) ||
                 HostAvatarPresence.looksLikeMonochromeMask(current) ||
                 looksLikeRawIcon(icon.context, sbn, current)
             if (!placeholder) {
-                // Whatever the host painted is real content (most likely a composed avatar); leave
-                // it alone and remember it so this frame's compare does not re-test it.
+                stats.hostArtwork++
                 artwork.remember(current, moduleArtwork = false)
                 retryAt = 0L
                 return true
             }
-            if (!configuration.isCurrent(snapshot)) return true
             retryAt = 0L
-            lastRepairAt = now
-            repairs++
-            if (repairs == 1) {
-                diagnostics.report(
-                    level = DiagnosticLevel.Debug,
-                    event = DiagnosticEvent.IconReapplied,
-                    message = "隐藏通知内容形态（公开视图）图标被宿主换回占位图，补铺主题图标",
-                    attributes = mapOf(
-                        "package" to sbn.packageName,
-                        "art" to (current?.javaClass?.simpleName ?: "empty"),
-                    ),
-                    occurrence = OccurrencePolicy.Once("hidden_content_icon_repair:${sbn.packageName}"),
-                )
+            // The bound retryAt only protects expensive lookups. Restoring the already verified
+            // theme here deliberately bypasses it: a host repaint during the cooldown must not
+            // leave the native green icon on screen until the cooldown expires.
+            val cached = artwork.verifiedTheme
+            if (cached != null) {
+                stats.hostOverwrites++
+                writeTheme(cached, now, path = "cached")
+                reportRepair(action, current, path = "cached")
+                return true
             }
-            icon.background = null
-            icon.foreground = null
-            icon.imageTintList = null
-            icon.clearColorFilter()
-            icon.setImageDrawable(themed)
-            artwork.remember(themed, moduleArtwork = true)
+            resolveThemeAndWrite(now)
             return true
         }
 
