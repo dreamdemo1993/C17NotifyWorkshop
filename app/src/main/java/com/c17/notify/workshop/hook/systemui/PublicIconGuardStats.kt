@@ -10,10 +10,12 @@ internal class PublicIconGuardStats {
     var identicalSkips = 0L
     var themeResolves = 0L
     var themeWrites = 0L
+    var tintFixes = 0L
     var cacheRestores = 0L
     var hostOverwrites = 0L
     var hostArtwork = 0L
     var cooldownWaits = 0L
+    var cooldownTrips = 0L
     var staleDrops = 0L
 
     fun hasActivity(): Boolean = callbacks > 0L || bindings > 0L
@@ -26,10 +28,12 @@ internal class PublicIconGuardStats {
             "identical_skips" to identicalSkips,
             "theme_resolves" to themeResolves,
             "theme_writes" to themeWrites,
+            "tint_fixes" to tintFixes,
             "cache_restores" to cacheRestores,
             "host_overwrites" to hostOverwrites,
             "host_artwork" to hostArtwork,
             "cooldown_waits" to cooldownWaits,
+            "cooldown_trips" to cooldownTrips,
             "stale_drops" to staleDrops,
         )
         callbacks = 0L
@@ -37,10 +41,12 @@ internal class PublicIconGuardStats {
         identicalSkips = 0L
         themeResolves = 0L
         themeWrites = 0L
+        tintFixes = 0L
         cacheRestores = 0L
         hostOverwrites = 0L
         hostArtwork = 0L
         cooldownWaits = 0L
+        cooldownTrips = 0L
         staleDrops = 0L
         return result
     }

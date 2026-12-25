@@ -364,8 +364,8 @@ internal class NotificationPanelHooks(
             members.headerGetIcon?.invoke(rowWrapper) as? ImageView
         }.getOrNull()
         val shown = icon?.drawable
-        val themedClaimBefore = icon != null && shown != null &&
-            headerIconClaims.isCurrentClaim(icon, sbn?.key.orEmpty(), shown) &&
+        val themedClaimBefore = sbn != null && icon != null && shown != null &&
+            headerIconClaims.isCurrentClaim(icon, sbn.key, shown) &&
             !isHostComposedIcon(shown)
         val heldBefore = icon != null && sbn != null &&
             themedHeaderRows[icon]?.key == sbn.key
@@ -817,15 +817,31 @@ internal class NotificationPanelHooks(
     }
 
     /**
+     * Drops every guard and ownership record accumulated under the previous configuration/runtime.
+     * Called on SystemUI's main thread from the configuration-published callback before the fresh
+     * refresh pass, so neither stale guards nor stale claims survive a hot reload. Rows re-arm their
+     * guards from the subsequent bind/refresh using the published [RuntimeSnapshot].
+     */
+    fun invalidateAllGuards() {
+        publicIconGuards.values.toList().forEach { it.stop() }
+        headerPlaceholderGuards.values.toList().forEach { it.stop() }
+        summaryBlankGuards.values.toList().forEach { it.stop() }
+        groupIconTakeovers.values.toList().forEach { it.stop() }
+        publicIconGuards.clear()
+        headerPlaceholderGuards.clear()
+        summaryBlankGuards.clear()
+        groupIconTakeovers.clear()
+        themedHeaderRows.clear()
+        headerIconClaims.clear()
+        synchronized(rowDrawArmed) { rowDrawArmed.clear() }
+        synchronized(hideSensitiveStates) { hideSensitiveStates.clear() }
+    }
+
+    /**
      * Keeps the theme icon in the redacted ("隐藏通知内容") layout of a collapsed row.
      *
-     * The guard caches the last successfully written themed drawable. When the host repaints the
-     * public slot with its own app icon, blank sheet or monochrome mask, that cached artwork is
-     * restored before the frame draws without paying for another theme lookup. Theme/config
-     * changes invalidate the cache; retry bounds apply only when a real lookup is needed.
-     *
-     * Anything not recognised as a placeholder (a host-composed contact photo) is still left
-     * alone. Ownership is rechecked periodically; the stable path writes nothing.
+     * All identity, tint, artwork and cooldown transitions live in [PublicIconState]. This adapter
+     * only gathers Android state and executes the single [PublicIconState.Action] it returns.
      */
     private inner class PublicIconGuard(
         private val icon: ImageView,
@@ -840,7 +856,7 @@ internal class NotificationPanelHooks(
         private val artwork = PublicIconState(initial)
         private var themeGeneration = snapshot.resolver.themeCacheGeneration()
         private var checkRowAt = 0L
-        private var retryAt = 0L
+        private var lastWriteAtMs = 0L
         private var needsThemeRefresh = false
         private var stopped = false
         private val stats = PublicIconGuardStats()
@@ -879,13 +895,8 @@ internal class NotificationPanelHooks(
             if (themeGenerationChanged()) invalidated = true
             this.row = row
             this.sbn = sbn
-            if (invalidated) {
-                artwork.forgetVerifiedTheme()
-                needsThemeRefresh = true
-                retryAt = 0L
-                checkRowAt = 0L
-            }
-            return applyFromBindingNow()
+            if (invalidated) invalidateArtwork()
+            return runPass(fromBinding = true, now = SystemClock.uptimeMillis())
         }
 
         fun stop() {
@@ -910,6 +921,12 @@ internal class NotificationPanelHooks(
             return true
         }
 
+        private fun invalidateArtwork() {
+            artwork.reset()
+            needsThemeRefresh = true
+            checkRowAt = 0L
+        }
+
         private fun iconTinted(current: Drawable?): Boolean =
             icon.imageTintList != null || icon.colorFilter != null || current?.colorFilter != null
 
@@ -919,6 +936,8 @@ internal class NotificationPanelHooks(
                 "package" to sbn.packageName,
                 "view" to guardId,
                 "reason" to reason,
+                "guard_state" to artwork.state.name,
+                "repair_streak" to artwork.consecutiveRepairs,
             )
             attributes.putAll(stats.snapshotAndReset())
             diagnostics.report(
@@ -930,17 +949,29 @@ internal class NotificationPanelHooks(
             )
         }
 
-        private fun reportRepair(action: PublicIconState.Action, current: Drawable?, path: String) {
+        private fun reportRepair(
+            action: PublicIconState.Action,
+            current: Drawable?,
+            path: String,
+            now: Long,
+        ) {
             diagnostics.report(
                 level = DiagnosticLevel.Debug,
                 event = DiagnosticEvent.IconReapplied,
-                message = "隐藏通知内容形态（公开视图）图标被宿主换回占位图，补铺主题图标",
+                message = "隐藏通知内容形态（公开视图）图标被宿主换回占位图或着色异常，执行守卫修正",
                 attributes = mapOf(
                     "package" to sbn.packageName,
                     "view" to guardId,
                     "path" to path,
                     "action" to action.name,
                     "art" to (current?.javaClass?.simpleName ?: "empty"),
+                    "viewTint" to (icon.imageTintList != null),
+                    "viewFilter" to (icon.colorFilter != null),
+                    "drawableFilter" to (current?.colorFilter != null),
+                    "sameInstance" to (current != null && current === artwork.verifiedTheme),
+                    "sinceWriteMs" to (
+                        if (lastWriteAtMs > 0L) (now - lastWriteAtMs).coerceAtLeast(0L) else -1L
+                    ),
                 ),
                 occurrence = OccurrencePolicy.RateLimited(
                     "panel:public_guard_repair:$guardId",
@@ -954,19 +985,30 @@ internal class NotificationPanelHooks(
             icon.foreground = null
             icon.imageTintList = null
             icon.clearColorFilter()
+            themed.colorFilter = null
             icon.setImageDrawable(themed)
             artwork.rememberVerifiedTheme(themed)
+            lastWriteAtMs = now
             needsThemeRefresh = false
-            retryAt = 0L
             checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
             stats.themeWrites++
             if (path == "cached") stats.cacheRestores++
             noteActivity()
         }
 
+        /** Tint-only correction: never rebinds the drawable, so host Drawable attributes stay put. */
+        private fun clearTintOnly(current: Drawable?, now: Long) {
+            icon.imageTintList = null
+            icon.clearColorFilter()
+            current?.colorFilter = null
+            icon.invalidate()
+            stats.tintFixes++
+            checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+            noteActivity()
+        }
+
         private fun resolveThemeAndWrite(now: Long): Boolean {
             if (!configuration.isCurrent(snapshot)) return false
-            retryAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
             stats.themeResolves++
             noteActivity()
             val themed = snapshot.resolver.resolvePanelThemeDrawable(icon.context, sbn) ?: return false
@@ -979,47 +1021,105 @@ internal class NotificationPanelHooks(
             return true
         }
 
-        /**
-         * Bind-time path. It keeps the historical contract of replacing whatever is in the public
-         * slot (the public layout is supposed to show the theme icon), while a stable verified
-         * icon short-circuits before any resolution or write.
-         */
-        private fun applyFromBindingNow(): Boolean {
+        private fun isPlaceholderArtwork(current: Drawable?): Boolean =
+            current == null ||
+                artwork.isOwnedArtwork(current) ||
+                HostAvatarPresence.looksBlank(current) ||
+                HostAvatarPresence.looksLikeMonochromeMask(current) ||
+                looksLikeRawIcon(icon.context, sbn, current)
+
+        /** Returns false when the row is unknown/stale, or true after dropping a stale guard. */
+        private fun prepareRepair(now: Long, fromBinding: Boolean): Boolean {
+            if (fromBinding) return true
+            val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return false
+            if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
+                stats.staleDrops++
+                stop()
+                return false
+            }
+            sbn = latest
+            checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+            return true
+        }
+
+        private fun checkBindingStillCurrent(now: Long) {
+            if (now < checkRowAt) return
+            checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
+            val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return
+            if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
+                stats.staleDrops++
+                stop()
+                return
+            }
+            sbn = latest
+        }
+
+        private fun runPass(fromBinding: Boolean, now: Long): Boolean {
             if (!configuration.isCurrent(snapshot)) {
                 snapshot = configuration.snapshot
-                artwork.forgetVerifiedTheme()
-                needsThemeRefresh = true
-                retryAt = 0L
+                invalidateArtwork()
             }
-            if (themeGenerationChanged()) {
-                artwork.forgetVerifiedTheme()
-                needsThemeRefresh = true
-                retryAt = 0L
-            }
+            if (themeGenerationChanged()) invalidateArtwork()
             if (!snapshot.config.panelIconReplacementEnabled || !snapshot.resolver.panelThemeIconsEnabled()) {
                 stop()
                 return false
             }
-            val now = SystemClock.uptimeMillis()
             val current = icon.drawable
-            if (!needsThemeRefresh && artwork.isVerifiedThemeShown(current, iconTinted(current))) {
-                stats.identicalSkips++
-                retryAt = 0L
-                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-                noteActivity()
-                return true
+            val tinted = iconTinted(current)
+            val stateBefore = artwork.state
+            val action = artwork.evaluate(
+                current = current,
+                tinted = tinted,
+                forceRefresh = needsThemeRefresh,
+                now = now,
+                replaceUnverified = fromBinding,
+                isPlaceholder = { isPlaceholderArtwork(current) },
+            )
+            if (stateBefore != PublicIconState.State.Cooldown &&
+                artwork.state == PublicIconState.State.Cooldown
+            ) {
+                stats.cooldownTrips++
             }
-            if (artwork.verifiedTheme == null && now < retryAt) {
-                stats.cooldownWaits++
-                noteActivity()
-                return false
+
+            val verifiedClean = !needsThemeRefresh &&
+                artwork.isVerifiedThemeShown(current, tinted) && !tinted
+            return when (action) {
+                PublicIconState.Action.Keep -> {
+                    if (artwork.state == PublicIconState.State.HostOverride) stats.hostArtwork++
+                    if (verifiedClean) stats.identicalSkips++
+                    checkBindingStillCurrent(now)
+                    noteActivity()
+                    verifiedClean
+                }
+                PublicIconState.Action.Observe -> {
+                    stats.cooldownWaits++
+                    noteActivity()
+                    verifiedClean
+                }
+                PublicIconState.Action.ClearTint -> {
+                    if (!prepareRepair(now, fromBinding)) return false
+                    reportRepair(action, current, path = "tint", now = now)
+                    clearTintOnly(current, now)
+                    true
+                }
+                PublicIconState.Action.RestoreCached -> {
+                    if (!prepareRepair(now, fromBinding)) return false
+                    val cached = artwork.verifiedTheme ?: return resolveThemeAndWrite(now)
+                    if (!fromBinding) {
+                        stats.hostOverwrites++
+                        reportRepair(action, current, path = "cached", now = now)
+                    }
+                    writeTheme(cached, now, path = "cached")
+                    true
+                }
+                PublicIconState.Action.ResolveTheme -> {
+                    if (!prepareRepair(now, fromBinding)) return false
+                    if (!fromBinding) {
+                        reportRepair(action, current, path = "resolved", now = now)
+                    }
+                    resolveThemeAndWrite(now)
+                }
             }
-            val cached = artwork.verifiedTheme
-            if (cached != null) {
-                writeTheme(cached, now, path = "cached")
-                return true
-            }
-            return resolveThemeAndWrite(now)
         }
 
         override fun onPreDraw(): Boolean = try {
@@ -1034,84 +1134,7 @@ internal class NotificationPanelHooks(
             stats.callbacks++
             noteActivity()
             if (!icon.isAttachedToWindow) return true
-            var invalidated = false
-            if (!configuration.isCurrent(snapshot)) {
-                snapshot = configuration.snapshot
-                invalidated = true
-            }
-            if (themeGenerationChanged()) invalidated = true
-            if (invalidated) {
-                artwork.forgetVerifiedTheme()
-                needsThemeRefresh = true
-                retryAt = 0L
-                checkRowAt = 0L
-            }
-            if (!snapshot.config.panelIconReplacementEnabled || !snapshot.resolver.panelThemeIconsEnabled()) {
-                stop()
-                return true
-            }
-            // Clearing the verified cache (theme/config change) must force a fresh resolve even
-            // when the stale theme drawable is still the last artwork we remember: otherwise the
-            // identity check would happily keep the old theme forever.
-            val forceRepair = needsThemeRefresh
-            val now = SystemClock.uptimeMillis()
-            val current = icon.drawable
-            val tinted = iconTinted(current)
-            if (artwork.isVerifiedThemeShown(current, tinted)) {
-                if (now < checkRowAt) return true
-                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-                val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return true
-                if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
-                    stats.staleDrops++
-                    stop()
-                    return true
-                }
-                sbn = latest
-                retryAt = 0L
-                checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-                return true
-            }
-            val action = artwork.action(current, tinted)
-            if (!forceRepair && action == PublicIconState.Action.Keep && now < checkRowAt) return true
-            if (now < retryAt) {
-                stats.cooldownWaits++
-                return true
-            }
-            retryAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-            val latest = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return true
-            if (latest.key != sbn.key || !isShowingPublicLayout(row)) {
-                stats.staleDrops++
-                stop()
-                return true
-            }
-            sbn = latest
-            checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
-            if (!forceRepair && action == PublicIconState.Action.Keep) {
-                retryAt = 0L
-                return true
-            }
-            val placeholder = forceRepair || action == PublicIconState.Action.Repair || current == null ||
-                HostAvatarPresence.looksBlank(current) ||
-                HostAvatarPresence.looksLikeMonochromeMask(current) ||
-                looksLikeRawIcon(icon.context, sbn, current)
-            if (!placeholder) {
-                stats.hostArtwork++
-                artwork.remember(current, moduleArtwork = false)
-                retryAt = 0L
-                return true
-            }
-            retryAt = 0L
-            // The bound retryAt only protects expensive lookups. Restoring the already verified
-            // theme here deliberately bypasses it: a host repaint during the cooldown must not
-            // leave the native green icon on screen until the cooldown expires.
-            val cached = artwork.verifiedTheme
-            if (cached != null) {
-                stats.hostOverwrites++
-                writeTheme(cached, now, path = "cached")
-                reportRepair(action, current, path = "cached")
-                return true
-            }
-            resolveThemeAndWrite(now)
+            runPass(fromBinding = false, now = SystemClock.uptimeMillis())
             return true
         }
 

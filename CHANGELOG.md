@@ -1,5 +1,13 @@
 # 更新日志
 
+## v2.3
+
+- **锁屏公开视图图标守卫状态机**：`isVerifiedThemeShown` 只判断主题图标身份，不再混入 tint 条件；身份一致但着色异常时只清 View/Drawable 的 tint，不重新 `setImageDrawable`。完整写入前显式清空 `themed.colorFilter`。
+- **缓存恢复限流**：显式 `Stable` / `HostOverride` / `Cooldown` 状态集中转换；同一验证主题图连续修复 8 次后进入 500 ms `Cooldown`（只观察不写入），结束后重置计数器恢复评估。缓存恢复与绑定去重统一走同一条守卫状态机路径。
+- **诊断增强**：`icon.reapplied` 新增 `viewTint`、`viewFilter`、`drawableFilter`、`sameInstance`、`sinceWriteMs`，`icon.public_stability` 新增 tint 清理、强制冷却次数与当前状态字段。
+- **配置发布清理守卫**：新增 `invalidateAllGuards()`，在 `SystemUiConfiguration` 的 `onPublished` 回调最前面停止并清空公开视图/标题占位/摘要/组角标守卫、主题保持表与图标认领表，避免旧守卫与热重载后的新实例状态脱节。
+- **解锁重评估严谨性**：`reapplyAfterLeavingPublicForm` 显式要求 `sbn != null` 后再查询主题图标认领，不再以空字符串兜底查询。
+
 ## v2.2
 
 - **锁屏解锁后首条微信消息不显示个人头像**：锁屏隐藏通知内容时通知没有可用 `largeIcon`，模块先显示主题图标。解锁离开隐藏内容形态时，现在会先释放该行的主题图标保持状态和 `HeaderPlaceholderGuard`，再强制重评估一次头像，不再被“图标仍是模块主题图标”的提前返回跳过。若此时通知已带头像，会沿用现有宿主合成/请求宿主重跑 `resolveHeaderViewsPlus` 的路径恢复“头像 + 主题角标”。

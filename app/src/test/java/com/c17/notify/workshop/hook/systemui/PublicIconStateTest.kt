@@ -13,21 +13,35 @@ class PublicIconStateTest {
     fun emptyAndRetintedModuleArtworkNeedRepair() {
         val icon = Any()
         val state = PublicIconState(icon)
-        assertEquals(Action.Keep, state.action(icon, false))
-        assertEquals(Action.Repair, state.action(null, false))
-        assertEquals(Action.Repair, state.action(icon, true))
+        state.rememberVerifiedTheme(icon)
+        assertEquals(
+            Action.Keep,
+            state.evaluate(icon, tinted = false, forceRefresh = false, now = 0L) { false },
+        )
+        assertEquals(
+            Action.RestoreCached,
+            state.evaluate(null, tinted = false, forceRefresh = false, now = 1L) { true },
+        )
+        assertEquals(
+            Action.ClearTint,
+            state.evaluate(icon, tinted = true, forceRefresh = false, now = 2L) { true },
+        )
     }
 
     @Test
     fun hostPhotoIsInspectedOnceAndNeverRepairedJustBecauseOfTint() {
-        val state = PublicIconState(Any())
+        val state = PublicIconState<Any>(null)
         val photo = Any()
-        assertEquals(Action.Inspect, state.action(photo, true))
-        state.remember(photo, moduleArtwork = false)
-        assertEquals(Action.Keep, state.action(photo, true))
-        val rebound = Any()
-        state.remember(rebound, moduleArtwork = true)
-        assertEquals(Action.Repair, state.action(rebound, true))
+        assertEquals(
+            Action.Keep,
+            state.evaluate(photo, tinted = true, forceRefresh = false, now = 0L) { false },
+        )
+        assertEquals(PublicIconState.State.HostOverride, state.state)
+        assertEquals(
+            Action.Keep,
+            state.evaluate(photo, tinted = true, forceRefresh = false, now = 10L) { false },
+        )
+        assertFalse(state.isOwnedArtwork(photo))
     }
 
     @Test
@@ -38,15 +52,18 @@ class PublicIconStateTest {
         state.rememberVerifiedTheme(theme)
         assertSame(theme, state.verifiedTheme)
         assertTrue(state.isVerifiedThemeShown(theme, tinted = false))
-        assertFalse(state.isVerifiedThemeShown(theme, tinted = true))
+        assertTrue(state.isVerifiedThemeShown(theme, tinted = true))
 
         val hostArtwork = Any()
         state.remember(hostArtwork, moduleArtwork = false)
-        assertEquals(Action.Keep, state.action(hostArtwork, tinted = false))
+        assertEquals(
+            Action.Keep,
+            state.evaluate(hostArtwork, tinted = false, forceRefresh = false, now = 0L) { false },
+        )
         // Remembering a host picture must not throw away the verified theme needed for recovery.
         assertTrue(state.isVerifiedThemeShown(theme, tinted = false))
 
-        state.forgetVerifiedTheme()
+        state.reset()
         assertNull(state.verifiedTheme)
         assertFalse(state.isVerifiedThemeShown(theme, tinted = false))
     }

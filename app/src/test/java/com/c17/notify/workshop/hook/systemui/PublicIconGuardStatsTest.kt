@@ -15,10 +15,12 @@ class PublicIconGuardStatsTest {
         stats.identicalSkips = 2
         stats.themeResolves = 1
         stats.themeWrites = 1
+        stats.tintFixes = 2
         stats.cacheRestores = 0
         stats.hostOverwrites = 4
         stats.hostArtwork = 1
         stats.cooldownWaits = 2
+        stats.cooldownTrips = 1
         stats.staleDrops = 1
         assertTrue(stats.hasActivity())
 
@@ -26,6 +28,8 @@ class PublicIconGuardStatsTest {
         assertEquals(5L, first["callbacks"])
         assertEquals(3L, first["bindings"])
         assertEquals(2L, first["identical_skips"])
+        assertEquals(2L, first["tint_fixes"])
+        assertEquals(1L, first["cooldown_trips"])
         assertEquals(4L, first["host_overwrites"])
         assertEquals(1L, first["stale_drops"])
         assertFalse(stats.hasActivity())

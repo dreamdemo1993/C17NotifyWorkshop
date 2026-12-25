@@ -45,9 +45,17 @@ internal class SystemUiRuntime(
         var refreshBridge: NotificationRefreshBridge? = null
         var mediaPanelHooks: MediaPanelHooks? = null
         var fluidTextIntentHooks: FluidTextIntentHooks? = null
+        var panelHooks: NotificationPanelHooks? = null
 
         // Register before reflection discovery so no committed revision can be missed during setup.
         configuration.start { snapshot ->
+            // Drop old guards/claims before refreshBridge rebinds rows, so any guards armed by the
+            // refresh belong to the published snapshot rather than being cleared afterwards.
+            panelHooks?.let { panel ->
+                runPublishedTask(snapshot, "panel_guards") {
+                    panel.invalidateAllGuards()
+                }
+            }
             refreshBridge?.let { refresh ->
                 runPublishedTask(snapshot, "notification_refresh") {
                     refresh.refresh(snapshot.revision)
@@ -149,12 +157,12 @@ internal class SystemUiRuntime(
 
         installFeature("panel") {
             SystemUiMembers.resolvePanel(classLoader, diagnostics)?.let { members ->
-                NotificationPanelHooks(
+                panelHooks = NotificationPanelHooks(
                     hooks = hooks,
                     diagnostics = diagnostics,
                     configuration = configuration,
                     members = members,
-                ).install()
+                ).also(NotificationPanelHooks::install)
             }
         }
 
