@@ -145,6 +145,7 @@ private val TRACED_EVENTS = setOf(
     DiagnosticEvent.HostAvatarProbe,
     DiagnosticEvent.IconReapplied,
     DiagnosticEvent.PublicIconStability,
+    DiagnosticEvent.UnlockAvatarReevaluate,
     DiagnosticEvent.PackageIconResolved,
     // Rate-limited to one line per reason per minute, and the only record that tells "the row was
     // never reached" apart from "we wrote and the host took the icon back".

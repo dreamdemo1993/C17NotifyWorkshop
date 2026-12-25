@@ -324,6 +324,20 @@ internal class NotificationPanelHooks(
         java.util.Collections.synchronizedMap(java.util.WeakHashMap<Any, Boolean>())
 
     /**
+     * Anonymous ids for the unlock-time avatar re-evaluation diagnostics. Keyed weakly so a
+     * recycled/discarded row is never retained; the id lets several log lines from one unlock be
+     * matched without writing the notification key or its contents.
+     */
+    private val unlockAvatarReevaluationIds = java.util.WeakHashMap<Any, Int>()
+    private var unlockAvatarReevaluationSequence = 0
+
+    private fun unlockAvatarReevaluationId(row: Any): Int =
+        synchronized(unlockAvatarReevaluationIds) {
+            unlockAvatarReevaluationIds[row]
+                ?: (++unlockAvatarReevaluationSequence).also { unlockAvatarReevaluationIds[row] = it }
+        }
+
+    /**
      * True while the row is rendering its redacted layout. When the host cannot answer, the row is
      * treated as private: writing the theme icon there is the harmless case, keeping a native icon
      * is not.
@@ -344,10 +358,68 @@ internal class NotificationPanelHooks(
         val view = row as? View ?: return
         val rowWrapper = members.expandableRowGetViewWrapper ?: return
         val snapshot = configuration.snapshot
-        reapplyRowIcon(view, rowWrapper)
-        view.post { if (configuration.isCurrent(snapshot)) reapplyRowIcon(view, rowWrapper) }
+        val sbn = statusBarNotificationFromRow(row)
+        val key = sbn?.key
+        val icon = runCatching {
+            members.headerGetIcon?.invoke(rowWrapper) as? ImageView
+        }.getOrNull()
+        val shown = icon?.drawable
+        val themedClaimBefore = icon != null && shown != null &&
+            headerIconClaims.isCurrentClaim(icon, sbn?.key.orEmpty(), shown) &&
+            !isHostComposedIcon(shown)
+        val heldBefore = icon != null && sbn != null &&
+            themedHeaderRows[icon]?.key == sbn.key
+        val tracked = sbn != null && (heldBefore || themedClaimBefore)
+        val rowId = if (tracked) unlockAvatarReevaluationId(row) else 0
+        val verdict = if (tracked && icon != null) {
+            HostAvatarPresence.evaluate(icon.context, sbn)
+        } else {
+            null
+        }
+        val postKey = sbn?.let { "${it.key}#${it.postTime}" }
+        val requestedBefore = postKey?.let { hostPassRequestedAt[it] }
+        // The lock screen's hidden-content layout is a state transition, not a same-message
+        // re-post. Drop the themed hold and its guard first, so the fresh header pass below can
+        // actually re-evaluate the sender photo that becomes available after unlocking.
+        if (tracked && icon != null && sbn != null) {
+            themedHeaderRows.remove(icon)
+            headerPlaceholderGuards.remove(icon)?.stop()
+        }
+        reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked)
+        if (tracked && sbn != null) {
+            val requestedAfter = postKey?.let { hostPassRequestedAt[it] }
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
+                event = DiagnosticEvent.UnlockAvatarReevaluate,
+                message = "解锁后重新评估通知头像：${sbn.packageName}",
+                attributes = mapOf(
+                    "row" to rowId,
+                    "package" to sbn.packageName,
+                    "verdict" to (verdict?.reason ?: "unknown"),
+                    "renderable" to (verdict?.renderable?.toString() ?: "unknown"),
+                    "provisional" to (verdict?.provisional?.toString() ?: "unknown"),
+                    "hadHold" to heldBefore.toString(),
+                    "themedClaim" to themedClaimBefore.toString(),
+                    "requestedHost" to (requestedAfter != null && requestedAfter != requestedBefore).toString(),
+                ),
+                occurrence = OccurrencePolicy.RateLimited(
+                    "panel:unlock_avatar_reevaluate:$rowId",
+                    2_000L,
+                ),
+            )
+        }
+        val canReapply = {
+            PanelAvatarReevaluationPolicy.canReapplyAfterLeavingPublicForm(
+                snapshotCurrent = configuration.isCurrent(snapshot),
+                attached = view.isAttachedToWindow,
+                showingPublic = isShowingPublicLayout(row),
+                initialKey = key,
+                currentKey = runCatching { statusBarNotificationFromRow(row)?.key }.getOrNull(),
+            )
+        }
+        view.post { if (canReapply()) reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked) }
         view.postDelayed(
-            { if (configuration.isCurrent(snapshot)) reapplyRowIcon(view, rowWrapper) },
+            { if (canReapply()) reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked) },
             PANEL_RETRY_DELAY_MILLIS,
         )
         // One line per half minute: the only question this has to answer in a log is whether
@@ -608,7 +680,11 @@ internal class NotificationPanelHooks(
      * @return true when the row's icon is now the module's (either written by this pass or already
      * owned), so a draw-time caller knows it can stop.
      */
-    private fun reapplyRowIcon(row: View, rowWrapper: Method): Boolean {
+    private fun reapplyRowIcon(
+        row: View,
+        rowWrapper: Method,
+        forceReevaluate: Boolean = false,
+    ): Boolean {
         if (!row.isAttachedToWindow) return false
         val wrapper = try {
             rowWrapper.invoke(row)
@@ -633,6 +709,7 @@ internal class NotificationPanelHooks(
             rowCandidate = row,
             target = PanelIconTarget.Header,
             skipIfAlreadyApplied = true,
+            forceReevaluate = forceReevaluate,
         )
         val icon = runCatching { members.headerGetIcon?.invoke(wrapper) as? ImageView }
             .getOrNull() ?: return false
@@ -2995,6 +3072,8 @@ internal class NotificationPanelHooks(
         allowDeferredLookup: Boolean = true,
         verifyAfterWrite: Boolean = true,
         skipIfAlreadyApplied: Boolean = false,
+        /** Unlock path only: re-check the avatar even though the themed icon is still claimed. */
+        forceReevaluate: Boolean = false,
     ) {
         val snapshot = expectedSnapshot ?: configuration.snapshot
         if (expectedSnapshot != null && !configuration.isCurrent(snapshot)) return
@@ -3052,8 +3131,12 @@ internal class NotificationPanelHooks(
                 // add-time passes fire on every regroup, and re-writing for the same key only costs a
                 // redraw and a log line.
                 val shown = icon.drawable
-                if (skipIfAlreadyApplied && shown != null &&
-                    headerIconClaims.isCurrentClaim(icon, sbn.key, shown)
+                if (PanelAvatarReevaluationPolicy.shouldSkipAppliedIcon(
+                        skipIfAlreadyApplied = skipIfAlreadyApplied,
+                        forceReevaluate = forceReevaluate,
+                        claimed = shown != null && headerIconClaims.isCurrentClaim(icon, sbn.key, shown),
+                        hostComposed = isHostComposedIcon(shown),
+                    )
                 ) {
                     return
                 }
@@ -3090,7 +3173,11 @@ internal class NotificationPanelHooks(
                     // 「头像 + 角标」 mid-display is the 「主题图标短暂切换到原生」 glitch. Only an
                     // update *after* the window is a separate pop; if it carries the sender photo
                     // the row falls through to the host avatar below.
-                    if (themedHeaderRows[icon]?.key == sbn.key) {
+                    if (PanelAvatarReevaluationPolicy.shouldHonorThemedHold(
+                            forceReevaluate = forceReevaluate,
+                            sameKeyHeld = themedHeaderRows[icon]?.key == sbn.key,
+                        )
+                    ) {
                         if (themedHoldWindowPassedForAvatar(icon, sbn)) {
                             releaseThemedHold(icon, sbn)
                         } else {
@@ -3221,7 +3308,11 @@ internal class NotificationPanelHooks(
                     // the themed icon keeps it inside the hold window, whatever the updated
                     // notification now carries; after the window a notification with a photo is a
                     // new pop and goes back to the host avatar.
-                    if (themedHeaderRows[icon]?.key == sbn.key) {
+                    if (PanelAvatarReevaluationPolicy.shouldHonorThemedHold(
+                            forceReevaluate = forceReevaluate,
+                            sameKeyHeld = themedHeaderRows[icon]?.key == sbn.key,
+                        )
+                    ) {
                         if (themedHoldWindowPassedForAvatar(icon, sbn)) {
                             releaseThemedHold(icon, sbn)
                         } else {

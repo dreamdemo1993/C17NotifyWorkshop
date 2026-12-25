@@ -23,6 +23,7 @@ internal enum class DiagnosticEvent(val id: String) {
     ThemeChanged("theme.changed"),
     IconReapplied("icon.reapplied"),
     PublicIconStability("icon.public_stability"),
+    UnlockAvatarReevaluate("icon.unlock_avatar_reevaluate"),
     PanelRowSkipped("icon.row_skipped"),
     HostAvatarYield("icon.host_avatar_yield"),
     HostAvatarReplace("icon.host_avatar_replace"),
