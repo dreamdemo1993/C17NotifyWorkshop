@@ -46,6 +46,7 @@ internal class SystemUiRuntime(
         var mediaPanelHooks: MediaPanelHooks? = null
         var fluidTextIntentHooks: FluidTextIntentHooks? = null
         var panelHooks: NotificationPanelHooks? = null
+        var sharedIconDataHooks: SharedIconDataHooks? = null
 
         // Register before reflection discovery so no committed revision can be missed during setup.
         configuration.start { snapshot ->
@@ -155,6 +156,18 @@ internal class SystemUiRuntime(
             }
         }
 
+        installFeature("shared_icon_data") {
+            SystemUiMembers.resolveSharedIconData(classLoader, diagnostics)?.let { members ->
+                sharedIconDataHooks = SharedIconDataHooks(
+                    hooks = hooks,
+                    diagnostics = diagnostics,
+                    configuration = configuration,
+                    themeIcons = themeIcons,
+                    members = members,
+                ).also(SharedIconDataHooks::install)
+            }
+        }
+
         installFeature("panel") {
             SystemUiMembers.resolvePanel(classLoader, diagnostics)?.let { members ->
                 panelHooks = NotificationPanelHooks(
@@ -162,6 +175,7 @@ internal class SystemUiRuntime(
                     diagnostics = diagnostics,
                     configuration = configuration,
                     members = members,
+                    sharedIconData = sharedIconDataHooks,
                 ).also(NotificationPanelHooks::install)
             }
         }

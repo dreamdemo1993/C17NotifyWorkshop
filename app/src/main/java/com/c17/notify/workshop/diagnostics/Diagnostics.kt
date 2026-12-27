@@ -29,6 +29,7 @@ internal enum class DiagnosticEvent(val id: String) {
     HostAvatarReplace("icon.host_avatar_replace"),
     HostAvatarProbe("icon.host_avatar_probe"),
     PackageIconResolved("icon.package_icon_resolved"),
+    SharedIconDataProbe("icon.shared_data_probe"),
     FluidTextIntentTarget("fluid.text_intent_target"),
     FluidTextIntentProbe("fluid.text_intent_probe"),
     FluidTextIntentCard("fluid.text_intent_card"),

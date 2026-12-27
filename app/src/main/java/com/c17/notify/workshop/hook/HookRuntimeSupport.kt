@@ -147,6 +147,9 @@ private val TRACED_EVENTS = setOf(
     DiagnosticEvent.PublicIconStability,
     DiagnosticEvent.UnlockAvatarReevaluate,
     DiagnosticEvent.PackageIconResolved,
+    // Step 0 read-only probes for SharedIconManager plus the opt-in C1 data-layer switch state.
+    // Rate-limited / once-per-bucket at the call site so release logs stay bounded.
+    DiagnosticEvent.SharedIconDataProbe,
     // Rate-limited to one line per reason per minute, and the only record that tells "the row was
     // never reached" apart from "we wrote and the host took the icon back".
     DiagnosticEvent.PanelRowSkipped,

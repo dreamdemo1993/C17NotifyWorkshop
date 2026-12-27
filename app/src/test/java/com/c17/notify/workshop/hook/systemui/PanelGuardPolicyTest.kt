@@ -82,4 +82,73 @@ class PanelGuardPolicyTest {
             16_000L, "row-a", { "first photo" }, { true },
         ))
     }
+
+    @Test
+    fun newerPostTimeReleasesSameMessageHoldWhenAvatarArrives() {
+        // WeChat re-posts the SAME message (identical title/body) when the sender photo loads.
+        // The old rule vetoed signature == content forever; postTime advance releases ONLY
+        // when text is unchanged, never for a genuinely new message inside the 6s window.
+        val hold = ThemedHeaderHold(
+            key = "row-a",
+            settledAt = 10_000L,
+            content = "same-title\u0000same-body",
+            postTime = 1_000L,
+        )
+        var contentReads = 0
+        var avatarChecks = 0
+        fun shouldYield(
+            now: Long,
+            postTime: Long,
+            text: String = "same-title\u0000same-body",
+            avatar: Boolean = true,
+        ) =
+            hold.shouldYieldToHostAvatar(
+                nowMillis = now,
+                currentKey = "row-a",
+                currentContent = { contentReads++; text },
+                hasRenderableAvatar = { avatarChecks++; avatar },
+                currentPostTime = postTime,
+            )
+
+        // Ordinary re-bind of the exact same post inside the 6s window still holds (no flip).
+        assertFalse(shouldYield(now = 10_500L, postTime = 1_000L))
+        assertEquals(0, contentReads)
+        assertEquals(0, avatarChecks)
+
+        // Re-post with a newer postTime inside the 6s window releases once, but only if a
+        // renderable avatar is actually present now.
+        assertTrue(shouldYield(now = 10_600L, postTime = 1_001L, avatar = true))
+        assertEquals(1, contentReads)
+        assertEquals(1, avatarChecks)
+
+        // A genuinely NEW message (postTime advanced AND content changed) inside 6s must NOT
+        // bypass the hold window: it keeps the theme icon and does not even probe pixels yet.
+        assertFalse(
+            shouldYield(
+                now = 10_800L,
+                postTime = 1_002L,
+                text = "second-message\u0000new-body",
+                avatar = true,
+            )
+        )
+        assertEquals(2, contentReads)
+        assertEquals(1, avatarChecks)
+
+        // After the 6s window, a newer post carrying a photo may yield as usual.
+        assertTrue(
+            shouldYield(
+                now = 16_000L,
+                postTime = 1_002L,
+                text = "second-message\u0000new-body",
+                avatar = true,
+            )
+        )
+        assertEquals(3, contentReads)
+        assertEquals(2, avatarChecks)
+
+        // A newer postTime that still has no renderable avatar does not yield.
+        assertFalse(shouldYield(now = 10_900L, postTime = 1_003L, avatar = false))
+        assertEquals(4, contentReads)
+        assertEquals(3, avatarChecks)
+    }
 }

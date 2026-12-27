@@ -69,6 +69,7 @@ internal class NotificationPanelHooks(
     private val diagnostics: Diagnostics,
     private val configuration: SystemUiConfiguration,
     private val members: PanelMembers,
+    private val sharedIconData: SharedIconDataHooks? = null,
 ) {
     private val systemUiIdCache = ConcurrentHashMap<String, Int>()
     private val headerIconClaims = HeaderIconClaimRegistry<ImageView, Drawable>()
@@ -760,6 +761,12 @@ internal class NotificationPanelHooks(
                 )
                 return false
             }
+            // When the C1 data layer already feeds this exact theme artwork into the public
+            // icon slot, do not write the drawable from the View layer at all; only fix tint.
+            if (sharedIconData?.isDataLayerArtwork(sbn.key, iconView.drawable) == true) {
+                clearDataLayerTint(iconView)
+                return true
+            }
             val existing = publicIconGuards[iconView]
             val guard = if (existing != null && existing.isBoundTo(sbn.key)) {
                 existing
@@ -799,6 +806,17 @@ internal class NotificationPanelHooks(
         findViewById<ImageView>(android.R.id.icon)?.let { return it }
         val id = systemUiId("icon")
         return if (id != 0) findViewById(id) else null
+    }
+
+    /** Tint-only cleanup for slots whose Drawable is supplied by the C1 data layer. */
+    private fun clearDataLayerTint(icon: ImageView) {
+        if (icon.imageTintList == null && icon.colorFilter == null &&
+            icon.drawable?.colorFilter == null
+        ) return
+        icon.imageTintList = null
+        icon.clearColorFilter()
+        icon.drawable?.colorFilter = null
+        icon.invalidate()
     }
 
     /** Public-layout icon guards; one per icon view, so a re-run reuses the existing one. */
@@ -3170,7 +3188,31 @@ internal class NotificationPanelHooks(
             }
             // "Hide notification content" shows the public (redacted) layout instead of the avatar
             // composition; handle the icon there and stop before the avatar yield runs.
-            if (target == PanelIconTarget.Header && applyHiddenContentIcon(row)) return
+            if (target == PanelIconTarget.Header) {
+                if (isShowingPublicLayout(row)) {
+                    // Never fall through to private-header theme writes/holds while the public
+                    // (redacted) layout is showing. Doing so used to pin `themedHeaderRows` on the
+                    // private slot during lock-screen hidden-content binds, which later suppressed
+                    // avatar re-evaluation for the very row that only needed unlock/re-post.
+                    applyHiddenContentIcon(row)
+                    runCatching { members.headerGetIcon?.invoke(wrapper) as? ImageView }
+                        .getOrNull()
+                        ?.let { privateIcon ->
+                            headerPlaceholderGuards.remove(privateIcon)?.stop()
+                            themedHeaderRows.remove(privateIcon)
+                        }
+                    return
+                }
+                if (applyHiddenContentIcon(row)) return
+                // C1 opt-in mode: the host's own SharedIconManager pass supplied this theme icon
+                // to the slot; leave the drawable alone so the host stays the single writer.
+                if (sharedIconData?.isDataLayerArtwork(sbn.key, icon.drawable) == true) {
+                    clearDataLayerTint(icon)
+                    headerPlaceholderGuards.remove(icon)?.stop()
+                    themedHeaderRows.remove(icon)
+                    return
+                }
+            }
             // The collapsed group row is the app's own summary and never carries a contact avatar,
             // so it keeps the configured icon source instead of yielding to the host.
             val plan = if (target == PanelIconTarget.OplusGroupSummary) {
@@ -3857,6 +3899,7 @@ internal class NotificationPanelHooks(
             currentKey = sbn.key,
             currentContent = { notificationContentSignature(sbn) },
             hasRenderableAvatar = { HostAvatarPresence.evaluate(icon.context, sbn).renderable },
+            currentPostTime = sbn.postTime,
         )
     }
 
@@ -4525,6 +4568,7 @@ internal class NotificationPanelHooks(
                         key = sbn.key,
                         settledAt = SystemClock.elapsedRealtime(),
                         content = notificationContentSignature(sbn),
+                        postTime = sbn.postTime,
                     )
                 }
             }
@@ -4614,6 +4658,7 @@ internal class NotificationPanelHooks(
                     key = latestSbn.key,
                     settledAt = heldBefore.settledAt,
                     content = notificationContentSignature(latestSbn),
+                    postTime = heldBefore.postTime.takeIf { it != 0L } ?: latestSbn.postTime,
                 )
             }
         }
@@ -4630,6 +4675,9 @@ internal class NotificationPanelHooks(
             // A detached view never draws; if this does fire while the row is between layouts just
             // wait — [onViewAttachedToWindow] re-arms the listener anyway.
             if (!icon.isAttachedToWindow) return true
+            // While the row renders its redacted public layout, never write to its private header
+            // slot from the pre-draw guard (privacy + no hold pinned behind the public layout).
+            if (row != null && isShowingPublicLayout(row)) return true
             // A reloaded configuration swaps the snapshot instance, so every guard from the
             // previous one is stale. Dropping it left the row to the host for the rest of the
             // session (only a restart brought the theme icon back), so re-arm instead.

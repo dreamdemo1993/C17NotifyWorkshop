@@ -1,5 +1,11 @@
 # 更新日志
 
+## v2.4
+
+- **共享图标数据层 Step 0 只读探针（默认开启）**：新增 `SharedIconManagerImpl.getSharedNotificationIcon` 探针与 `icon.shared_data_probe` Release 可见事件，按调用源（Header 普通图标、角标合成、聚合摘要、分组取色等）、`z` 参数及公开隐藏内容形态统计命中与同步/挂起返回类型，60 秒汇总一次并对每个包/调用源组合记录一次样本，用于确认锁屏公开视图的真实数据覆盖。
+- **C1 数据层替换（默认关闭，灰度开关）**：在探针确认覆盖前不替换默认路径。可通过 `Settings.Global.c17_data_layer_icon_enabled=1` 开启（关闭为 `0`，变更后建议重启 SystemUI 全量重绑）。开启后仅替换 `z=false`、非分组取色/角标/分组摘要调用源、非常驻/非媒体/非分组摘要且已有主题内存缓存的行，返回全新 `BitmapDrawable`，绝不在主线程做冷 `UxIcon` 解析；开启后该槽位交给宿主单一写图，View 守卫只做必要去 tint；供图认领记录严格绑定配置 revision，换主题/配置后旧图自动失效交回守卫。
+- **隐藏内容与补头像保持修复（默认开启）**：行处于公开隐藏内容形态时不再向私有 Header 写主题图或建立 `themedHeaderRows` 保持（解锁重检仍由 `reapplyAfterLeavingPublicForm` 在非公开形态执行）；普通非公开布局下，仅当同 key 重发 `postTime` 更新、内容签名不变（同一条消息补挂头像）且已带可渲染头像时才绕过 6 秒保持窗立即释放；内容变化的新消息仍遵守原 6 秒保持规则。
+
 ## v2.3
 
 - **锁屏公开视图图标守卫状态机**：`isVerifiedThemeShown` 只判断主题图标身份，不再混入 tint 条件；身份一致但着色异常时只清 View/Drawable 的 tint，不重新 `setImageDrawable`。完整写入前显式清空 `themed.colorFilter`。
