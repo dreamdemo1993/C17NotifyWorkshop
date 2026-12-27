@@ -33,6 +33,8 @@ object RuleStore {
          * Applied to both the Hall/SystemUI icon and Metis' click action.
          */
         val fluidTextIntentAppMappings: Map<String, String> = emptyMap(),
+        /** When off (default), the module writes no diagnostics at all, including Error records. */
+        val detailedDiagnosticsEnabled: Boolean = false,
     )
 
     /**
@@ -114,6 +116,9 @@ object RuleStore {
 
     /** Newline-separated `originalPackage=displayAndOpenPackage` pairs. */
     const val KEY_FLUID_TEXT_INTENT_APP_MAPPINGS = "config.fluid_text_intent_app_mappings"
+
+    /** Master switch for every module diagnostic record. Default off; enable in Settings -> 日志. */
+    const val KEY_DETAILED_DIAGNOSTICS_ENABLED = "config.detailed_diagnostics_enabled"
     private const val MAX_FLUID_TEXT_INTENT_APP_MAPPINGS = 64
 
     /** Previous releases used a wall-clock timestamp as a revision. Read for migration only. */
@@ -369,6 +374,14 @@ object RuleStore {
         }
     }
 
+    fun setDetailedDiagnosticsEnabled(enabled: Boolean) = editConfig {
+        putBoolean(KEY_DETAILED_DIAGNOSTICS_ENABLED, enabled)
+    }
+
+    /** Read by AppDiagnostics; false when RuleStore has not been initialized yet. */
+    fun detailedDiagnosticsEnabled(): Boolean =
+        runCatching { prefs.getBoolean(KEY_DETAILED_DIAGNOSTICS_ENABLED, false) }.getOrDefault(false)
+
     fun setRuleAvatarPriority(packageName: String, enabled: Boolean) = editConfig {
         putBoolean(ruleAvatarPriorityKey(packageName), enabled)
     }
@@ -466,6 +479,7 @@ object RuleStore {
         fluidTextIntentAppMappings = parseFluidTextIntentAppMappings(
             values[KEY_FLUID_TEXT_INTENT_APP_MAPPINGS] as? String,
         ),
+        detailedDiagnosticsEnabled = values.boolean(KEY_DETAILED_DIAGNOSTICS_ENABLED, false),
     )
 
     fun parseFluidTextIntentAppMappings(raw: String?): Map<String, String> {
@@ -836,6 +850,7 @@ object RuleStore {
             key == KEY_MEDIA_NOTIFY_ICON_ENABLED ||
             key == KEY_MCS_FLUID_CLOUD_ICON_ENABLED ||
             key == KEY_FLUID_TEXT_INTENT_APP_MAPPINGS ||
+            key == KEY_DETAILED_DIAGNOSTICS_ENABLED ||
             key.startsWith(KEY_RULE_ENABLED_PREFIX) ||
             key.startsWith(KEY_RULE_ENABLED_ALL_PREFIX) ||
             key.startsWith(KEY_RULE_ICON_SOURCE_PREFIX) ||

@@ -40,6 +40,7 @@ class MirrorValuesTest {
         assertTrue(RuleStore.isMirroredConfigKey("rule.icon_source.com.example.app"))
         assertTrue(RuleStore.isMirroredConfigKey("rule.custom_name.com.example.app"))
         assertTrue(RuleStore.isMirroredConfigKey("rule.enabled.com.example.app"))
+        assertTrue(RuleStore.isMirroredConfigKey(RuleStore.KEY_DETAILED_DIAGNOSTICS_ENABLED))
         assertFalse(RuleStore.isMirroredConfigKey("rule.icon_source"))
         // The "icon source" setting was removed; its key must never reach SystemUI again.
         assertFalse(RuleStore.isMirroredConfigKey("config.icon_source_mode"))

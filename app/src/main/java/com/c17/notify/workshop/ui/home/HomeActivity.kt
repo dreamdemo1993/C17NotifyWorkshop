@@ -89,6 +89,7 @@ class HomeActivity : ComponentActivity() {
                     onPlaceholderIconEnabledChange = ::setPlaceholderIconEnabled,
                     onHostAvatarPriorityEnabledChange = ::setHostAvatarPriorityEnabled,
                     onLauncherIconHiddenChange = ::setLauncherIconHidden,
+                    onDetailedDiagnosticsEnabledChange = ::setDetailedDiagnosticsEnabled,
                     onQueryChange = ::updateQuery,
                     onRuleEnabledChange = ::setRuleEnabled,
                     onRuleEnabledAllChange = ::setRuleEnabledAll,
@@ -149,6 +150,11 @@ class HomeActivity : ComponentActivity() {
                     )
                 )
             }
+    }
+
+    private fun setDetailedDiagnosticsEnabled(enabled: Boolean, onShowMessage: (String) -> Unit) {
+        val service = requireFrameworkService(onShowMessage) ?: return
+        updateConfig(service, onShowMessage) { RuleStore.setDetailedDiagnosticsEnabled(enabled) }
     }
 
     private fun setRulesEnabled(enabled: Boolean, onShowMessage: (String) -> Unit) {

@@ -39,6 +39,7 @@ fun C17NotifyWorkshopRoot(
     onPlaceholderIconEnabledChange: (Boolean, (String) -> Unit) -> Unit,
     onHostAvatarPriorityEnabledChange: (Boolean, (String) -> Unit) -> Unit,
     onLauncherIconHiddenChange: (Boolean, (String) -> Unit) -> Unit,
+    onDetailedDiagnosticsEnabledChange: (Boolean, (String) -> Unit) -> Unit,
     onQueryChange: (String) -> Unit,
     onRuleEnabledChange: (IconRule, Boolean, (String) -> Unit) -> Unit,
     onRuleEnabledAllChange: (IconRule, Boolean, (String) -> Unit) -> Unit,
@@ -126,6 +127,9 @@ fun C17NotifyWorkshopRoot(
                         onHostAvatarPriorityEnabledChange(it, ::showSnackbar)
                     },
                     onLauncherIconHiddenChange = { onLauncherIconHiddenChange(it, ::showSnackbar) },
+                    onDetailedDiagnosticsEnabledChange = {
+                        onDetailedDiagnosticsEnabledChange(it, ::showSnackbar)
+                    },
                     onRootNavigationChange = { settingsIsRootNavigation = it },
                 )
             },

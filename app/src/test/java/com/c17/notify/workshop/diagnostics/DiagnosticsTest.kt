@@ -7,6 +7,29 @@ import org.junit.Test
 class DiagnosticsTest {
 
     @Test
+    fun `master switch suppresses every record including errors`() {
+        var enabled = false
+        val records = mutableListOf<DiagnosticRecord>()
+        val diagnostics = Diagnostics(
+            DiagnosticSink { records += it },
+            isEnabled = { enabled },
+        )
+
+        diagnostics.report(DiagnosticLevel.Error, DiagnosticEvent.HookRuntimeFailed, "hidden")
+        diagnostics.debug(
+            event = DiagnosticEvent.IconReapplied,
+            message = "hidden debug",
+            attributes = emptyMap(),
+            occurrence = OccurrencePolicy.Always,
+        )
+        assertTrue(records.isEmpty())
+
+        enabled = true
+        diagnostics.report(DiagnosticLevel.Error, DiagnosticEvent.HookRuntimeFailed, "shown")
+        assertEquals(listOf("shown"), records.map(DiagnosticRecord::message))
+    }
+
+    @Test
     fun `structured notification keys are not printed`() {
         val line = DiagnosticRecord(
             DiagnosticLevel.Debug, DiagnosticEvent.IconReapplied, "repair",

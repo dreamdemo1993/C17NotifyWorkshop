@@ -13,7 +13,7 @@
 | 项目 | 值 |
 | --- | --- |
 | 项目 / 英文名 | `C17NotifyWorkshop` |
-| 当前版本 | `v2.4`（versionCode `2026122601`） |
+| 当前版本 | `v2.5`（versionCode `2026122801`） |
 | 桌面显示名 | `C17通知工坊` |
 | 应用 ID | `com.c17.notify.workshop` |
 | Kotlin namespace / 入口包名 | `com.c17.notify.workshop` |

@@ -2,6 +2,7 @@ package com.c17.notify.workshop.diagnostics
 
 import android.util.Log
 import com.c17.notify.workshop.core.ModuleInfo
+import com.c17.notify.workshop.rules.RuleStore
 
 internal enum class DiagnosticLevel(val priority: Int) {
     Debug(Log.DEBUG),
@@ -129,6 +130,8 @@ internal fun interface DiagnosticSink {
 
 internal class Diagnostics(
     private val sink: DiagnosticSink,
+    /** Master switch: when false, no DiagnosticRecord is emitted at all, including Error. */
+    private val isEnabled: () -> Boolean = { true },
     private val elapsedRealtime: () -> Long = { System.nanoTime() / NANOS_PER_MILLISECOND },
 ) {
     // Notification keys churn for the lifetime of SystemUI. Evicted scopes can log again.
@@ -166,6 +169,7 @@ internal class Diagnostics(
         attributes: Map<String, Any?> = emptyMap(),
         occurrence: OccurrencePolicy = OccurrencePolicy.Always,
     ) {
+        if (!isEnabled()) return
         if (!shouldEmit(event, occurrence)) return
         sink.write(
             DiagnosticRecord(
@@ -177,6 +181,8 @@ internal class Diagnostics(
             )
         )
     }
+
+    fun isLoggingEnabled(): Boolean = isEnabled()
 
     private fun shouldEmit(event: DiagnosticEvent, occurrence: OccurrencePolicy): Boolean = when (occurrence) {
         OccurrencePolicy.Always -> true
@@ -217,5 +223,8 @@ internal class AndroidLogSink(
 }
 
 internal object AppDiagnostics {
-    val logger = Diagnostics(AndroidLogSink())
+    val logger = Diagnostics(
+        AndroidLogSink(),
+        isEnabled = { RuleStore.detailedDiagnosticsEnabled() },
+    )
 }

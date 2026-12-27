@@ -243,6 +243,9 @@
     <string name="settings_mist_section_icons">图标与头像</string>
     <string name="settings_mist_section_fluid">流体云</string>
     <string name="settings_mist_section_appearance">外观与系统</string>
+    <string name="settings_mist_section_logs">日志</string>
+    <string name="settings_mist_detailed_diagnostics_title">详细诊断日志</string>
+    <string name="settings_mist_detailed_diagnostics_summary">排查异常问题，需重启SystemUI</string>
     <string name="settings_mist_section_about">关于</string>
     <string name="settings_mist_fluid_title">流体云通知图标</string>
     <string name="settings_mist_mapping_title">链接应用映射</string>

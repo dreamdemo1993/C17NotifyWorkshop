@@ -40,6 +40,24 @@ object ModuleMain : YukiHookXposedModule {
     private lateinit var processName: String
     private lateinit var diagnostics: Diagnostics
     private lateinit var openConfigPreferences: () -> SharedPreferences
+    private var diagnosticsPreferences: SharedPreferences? = null
+
+    /**
+     * Read the Settings -> 日志 master switch. Default off. The cached SharedPreferences instance
+     * reflects the service's published config; reading it here lets the switch take effect without
+     * any module-side event log being produced while it is off.
+     */
+    private fun detailedDiagnosticsEnabled(): Boolean {
+        if (!::openConfigPreferences.isInitialized) return false
+        val preferences = diagnosticsPreferences
+            ?: runCatching { openConfigPreferences() }.getOrNull()?.also {
+                diagnosticsPreferences = it
+            }
+            ?: return false
+        return runCatching {
+            preferences.getBoolean(RuleStore.KEY_DETAILED_DIAGNOSTICS_ENABLED, false)
+        }.getOrDefault(false)
+    }
 
     override fun onInit() {
         YukiHook.configure {
@@ -51,10 +69,13 @@ object ModuleMain : YukiHookXposedModule {
             onModuleLoaded { param ->
                 processName = param.processName
                 target = resolveProcessTarget(param.isSystemServer, param.processName)
-                diagnostics = Diagnostics(YukiHookDiagnosticSink(processName))
                 // Native SharedPreferences keeps the revision listener our publish protocol relies
                 // on, so the factory stays on the framework API instead of the generic wrapper.
                 openConfigPreferences = { getRemotePreferences(RuleStore.GROUP_CONFIG) }
+                diagnostics = Diagnostics(
+                    YukiHookDiagnosticSink(processName),
+                    isEnabled = ::detailedDiagnosticsEnabled,
+                )
 
                 diagnostics.report(
                     level = DiagnosticLevel.Info,

@@ -70,6 +70,13 @@ internal class SharedIconDataHooks(
             members.getSharedNotificationIcon,
             "systemui.shared_icon.getSharedNotificationIcon",
         ) { chain ->
+            // Master diagnostics switch: when off (and the opt-in C1 switch is also off) skip the
+            // probe entirely before building a stack trace or touching Settings/reflection.
+            val loggingEnabled = diagnostics.isLoggingEnabled()
+            if (!loggingEnabled) {
+                val context = appContext() ?: return@install chain.proceed()
+                if (!isRuntimeSwitchEnabled(context)) return@install chain.proceed()
+            }
             val entry = chain.args.getOrNull(0)
             val z = chain.args.getOrNull(1) as? Boolean ?: false
             val caller = classifyCallerSafe()
@@ -83,21 +90,25 @@ internal class SharedIconDataHooks(
                 null
             }
             if (replacement != null) {
-                recordProbe(entry, z, caller, publicLabel, sbn, "themed_data", replaced = true)
+                if (loggingEnabled) {
+                    recordProbe(entry, z, caller, publicLabel, sbn, "themed_data", replaced = true)
+                }
                 return@install replacement
             }
 
             val result = chain.proceed()
-            runCatching {
-                recordProbe(
-                    entry = entry,
-                    z = z,
-                    caller = caller,
-                    publicLabel = publicLabel,
-                    sbn = sbn,
-                    resultTag = result?.javaClass?.simpleName ?: "null",
-                    replaced = false,
-                )
+            if (loggingEnabled) {
+                runCatching {
+                    recordProbe(
+                        entry = entry,
+                        z = z,
+                        caller = caller,
+                        publicLabel = publicLabel,
+                        sbn = sbn,
+                        resultTag = result?.javaClass?.simpleName ?: "null",
+                        replaced = false,
+                    )
+                }
             }
             result
         }

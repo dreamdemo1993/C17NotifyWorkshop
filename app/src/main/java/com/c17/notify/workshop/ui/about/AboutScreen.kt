@@ -90,6 +90,7 @@ fun AboutScreen(
     onPlaceholderIconEnabledChange: (Boolean) -> Unit,
     onHostAvatarPriorityEnabledChange: (Boolean) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
+    onDetailedDiagnosticsEnabledChange: (Boolean) -> Unit,
     onRootNavigationChange: (Boolean) -> Unit = {},
 ) {
     val context = LocalContext.current
@@ -123,6 +124,7 @@ fun AboutScreen(
                 onPlaceholderIconEnabledChange = onPlaceholderIconEnabledChange,
                 onHostAvatarPriorityEnabledChange = onHostAvatarPriorityEnabledChange,
                 onLauncherIconHiddenChange = onLauncherIconHiddenChange,
+                onDetailedDiagnosticsEnabledChange = onDetailedDiagnosticsEnabledChange,
                 onOpenThemeSettings = { backStack.add(SettingsRoute.ThemeSettings) },
                 onOpenAboutDetails = { backStack.add(SettingsRoute.AboutDetails) },
                 onOpenFluidTextIntentMappings = { backStack.add(SettingsRoute.FluidTextIntentMappings) },
@@ -167,6 +169,7 @@ private fun SettingsMainScreen(
     onPlaceholderIconEnabledChange: (Boolean) -> Unit,
     onHostAvatarPriorityEnabledChange: (Boolean) -> Unit,
     onLauncherIconHiddenChange: (Boolean) -> Unit,
+    onDetailedDiagnosticsEnabledChange: (Boolean) -> Unit,
     onOpenThemeSettings: () -> Unit,
     onOpenAboutDetails: () -> Unit,
     onOpenFluidTextIntentMappings: () -> Unit,
@@ -351,6 +354,21 @@ private fun SettingsMainScreen(
                                 },
                             )
                         }
+                    }
+                }
+            }
+
+            item { MistSectionTitle(title = stringResource(R.string.settings_mist_section_logs)) }
+            item {
+                Column(modifier = Modifier.padding(horizontal = 18.dp)) {
+                    MistCard(modifier = Modifier.fillMaxWidth()) {
+                        MistToggleRow(
+                            title = stringResource(R.string.settings_mist_detailed_diagnostics_title),
+                            summary = stringResource(R.string.settings_mist_detailed_diagnostics_summary),
+                            checked = homeState.config.detailedDiagnosticsEnabled,
+                            enabled = homeState.canEditConfig,
+                            onCheckedChange = onDetailedDiagnosticsEnabledChange,
+                        )
                     }
                 }
             }

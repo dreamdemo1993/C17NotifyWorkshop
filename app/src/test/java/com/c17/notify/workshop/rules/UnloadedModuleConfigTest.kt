@@ -19,6 +19,7 @@ class UnloadedModuleConfigTest {
         assertFalse(config.lockScreenCapsuleIconReplacementEnabled)
         assertFalse(config.mediaNotifyIconEnabled)
         assertFalse(config.mcsFluidCloudIconEnabled)
+        assertFalse(config.detailedDiagnosticsEnabled)
     }
 
     @Test
