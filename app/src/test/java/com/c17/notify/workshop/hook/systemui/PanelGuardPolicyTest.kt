@@ -151,4 +151,234 @@ class PanelGuardPolicyTest {
         assertEquals(4, contentReads)
         assertEquals(3, avatarChecks)
     }
+
+    @Test
+    fun unlockForceSurvivesDetachedCallbackAndIsConsumedAtMostOnce() {
+        val original = Any()
+        val gate = UnlockReevaluationForceGate(originalIcon = original)
+        fun ask(attached: Boolean) = gate.shouldForce(
+            attached = attached,
+            snapshotCurrent = true,
+            sameNotification = true,
+            showingPublic = false,
+            currentIcon = original,
+        )
+
+        // The synchronous pass ran while the row was detached; it must not spend the one force.
+        assertFalse(ask(attached = false))
+        assertFalse(ask(attached = false))
+        // The first eligible callback spends it; every later callback stays ordinary.
+        assertTrue(ask(attached = true))
+        assertFalse(ask(attached = true))
+        assertFalse(ask(attached = true))
+    }
+
+    @Test
+    fun unlockForceWaitsForSnapshotKeyAndNonPublicBeforeSpending() {
+        val original = Any()
+        val gate = UnlockReevaluationForceGate(originalIcon = original)
+        fun ask(
+            snapshotCurrent: Boolean = true,
+            sameNotification: Boolean = true,
+            showingPublic: Boolean = false,
+        ) = gate.shouldForce(
+            attached = true,
+            snapshotCurrent = snapshotCurrent,
+            sameNotification = sameNotification,
+            showingPublic = showingPublic,
+            currentIcon = original,
+        )
+
+        assertFalse(ask(snapshotCurrent = false))
+        assertFalse(ask(sameNotification = false))
+        assertFalse(ask(showingPublic = true))
+        assertTrue(ask())
+        assertFalse(ask())
+    }
+
+    @Test
+    fun unlockForceIsRevokedWhenTheHeaderControlIsReplaced() {
+        val original = Any()
+        val replacement = Any()
+        val gate = UnlockReevaluationForceGate(originalIcon = original)
+        fun ask(currentIcon: Any?) = gate.shouldForce(
+            attached = true,
+            snapshotCurrent = true,
+            sameNotification = true,
+            showingPublic = false,
+            currentIcon = currentIcon,
+        )
+
+        // A new widget must not inherit the old widget's force right, and the old right must not
+        // come back if the previous widget reappears later.
+        assertFalse(ask(replacement))
+        assertFalse(ask(original))
+
+        // A missing header does not spend the right before any real control was evaluated.
+        val waiting = UnlockReevaluationForceGate(originalIcon = original)
+        assertFalse(
+            waiting.shouldForce(
+                attached = true,
+                snapshotCurrent = true,
+                sameNotification = true,
+                showingPublic = false,
+                currentIcon = null,
+            )
+        )
+        assertTrue(
+            waiting.shouldForce(
+                attached = true,
+                snapshotCurrent = true,
+                sameNotification = true,
+                showingPublic = false,
+                currentIcon = original,
+            )
+        )
+    }
+
+    @Test
+    fun deferredUnlockPassesKeepAppliedIconAndThemedHoldWithoutForcing() {
+        val original = Any()
+        val gate = UnlockReevaluationForceGate(originalIcon = original)
+        fun ask() = gate.shouldForce(
+            attached = true,
+            snapshotCurrent = true,
+            sameNotification = true,
+            showingPublic = false,
+            currentIcon = original,
+        )
+        assertTrue(ask())
+        val deferredForce = ask()
+        assertFalse(deferredForce)
+        // A deferred pass must not rewrite an icon the module already applied, nor bypass the
+        // same-message themed hold. Only the first eligible callback requests a fresh evaluation.
+        assertTrue(
+            PanelAvatarReevaluationPolicy.shouldSkipAppliedIcon(
+                skipIfAlreadyApplied = true,
+                forceReevaluate = deferredForce,
+                claimed = true,
+                hostComposed = false,
+            )
+        )
+        assertTrue(
+            PanelAvatarReevaluationPolicy.shouldHonorThemedHold(
+                forceReevaluate = deferredForce,
+                sameKeyHeld = true,
+            )
+        )
+    }
+
+    @Test
+    fun firstUnlockForceStillProtectsHostComposedAvatar() {
+        val original = Any()
+        val gate = UnlockReevaluationForceGate(originalIcon = original)
+        val firstForce = gate.shouldForce(
+            attached = true,
+            snapshotCurrent = true,
+            sameNotification = true,
+            showingPublic = false,
+            currentIcon = original,
+        )
+        assertTrue(firstForce)
+        // Even the one forced pass must leave a host-composed 「头像 + 角标」 alone.
+        assertTrue(
+            PanelAvatarReevaluationPolicy.shouldSkipAppliedIcon(
+                skipIfAlreadyApplied = true,
+                forceReevaluate = firstForce,
+                claimed = true,
+                hostComposed = true,
+            )
+        )
+    }
+
+    @Test
+    fun visibleWrapperIsTriedOnlyForEligibleOrdinaryHeaderRows() {
+        fun eligible(
+            targetIsHeader: Boolean = true,
+            oplusGroupWrapperAvailable: Boolean = true,
+            legacyWrapperIsHeader: Boolean = true,
+            legacyWrapperSupportsHeaderIcon: Boolean = true,
+            showingPublic: Boolean = false,
+            sbnKnown: Boolean = true,
+            groupSummary: Boolean = false,
+            keyIsGroupChild: Boolean = false,
+        ): Boolean = PanelAvatarReevaluationPolicy.shouldTryVisibleWrapper(
+            targetIsHeader = targetIsHeader,
+            oplusGroupWrapperAvailable = oplusGroupWrapperAvailable,
+            legacyWrapperIsHeader = legacyWrapperIsHeader,
+            legacyWrapperSupportsHeaderIcon = legacyWrapperSupportsHeaderIcon,
+            showingPublic = showingPublic,
+            sbnKnown = sbnKnown,
+            groupSummary = groupSummary,
+            keyIsGroupChild = keyIsGroupChild,
+        )
+
+        assertTrue(eligible())
+        assertFalse(eligible(targetIsHeader = false))
+        assertFalse(eligible(oplusGroupWrapperAvailable = false))
+        assertFalse(eligible(legacyWrapperIsHeader = false))
+        assertFalse(eligible(legacyWrapperSupportsHeaderIcon = false))
+        assertFalse(eligible(showingPublic = true))
+        assertFalse(eligible(sbnKnown = false))
+        assertFalse(eligible(groupSummary = true))
+        assertFalse(eligible(keyIsGroupChild = true))
+    }
+
+    @Test
+    fun visibleWrapperCandidateMustBeSameRowHeaderWithHeaderIcon() {
+        fun usable(
+            candidateAvailable: Boolean = true,
+            candidateIsHeader: Boolean = true,
+            candidateSupportsHeaderIcon: Boolean = true,
+            sameRow: Boolean = true,
+        ): Boolean = PanelAvatarReevaluationPolicy.isUsableVisibleWrapper(
+            candidateAvailable = candidateAvailable,
+            candidateIsHeader = candidateIsHeader,
+            candidateSupportsHeaderIcon = candidateSupportsHeaderIcon,
+            sameRow = sameRow,
+        )
+
+        assertTrue(usable())
+        assertFalse(usable(candidateAvailable = false))
+        assertFalse(usable(candidateIsHeader = false))
+        assertFalse(usable(candidateSupportsHeaderIcon = false))
+        // The host can return another row's wrapper; identity must match this very row.
+        assertFalse(usable(sameRow = false))
+    }
+
+    @Test
+    fun headerVerificationAttributionRequiresCurrentSnapshotAndMatchingNonNullKey() {
+        assertTrue(
+            PanelAvatarReevaluationPolicy.shouldRecordHeaderVerification(
+                snapshotCurrent = true,
+                currentKey = "row:1#100",
+                expectedKey = "row:1#100",
+            )
+        )
+        assertFalse(
+            PanelAvatarReevaluationPolicy.shouldRecordHeaderVerification(
+                snapshotCurrent = false,
+                currentKey = "row:1#100",
+                expectedKey = "row:1#100",
+            )
+        )
+        assertFalse(
+            PanelAvatarReevaluationPolicy.shouldRecordHeaderVerification(
+                snapshotCurrent = true,
+                currentKey = "row:1#200",
+                expectedKey = "row:1#100",
+            )
+        )
+        assertFalse(
+            PanelAvatarReevaluationPolicy.shouldRecordHeaderVerification(
+                snapshotCurrent = true,
+                currentKey = null,
+                expectedKey = "row:1#100",
+            )
+        )
+        // An unbound entry must not end the chain; a rebound row does.
+        assertFalse(PanelAvatarReevaluationPolicy.endsHeaderVerificationChain(null, "row:1#100"))
+        assertFalse(PanelAvatarReevaluationPolicy.endsHeaderVerificationChain("row:1#100", "row:1#100"))
+        assertTrue(PanelAvatarReevaluationPolicy.endsHeaderVerificationChain("row:1#200", "row:1#100"))
+    }
 }

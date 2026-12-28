@@ -69,7 +69,6 @@ internal class NotificationPanelHooks(
     private val diagnostics: Diagnostics,
     private val configuration: SystemUiConfiguration,
     private val members: PanelMembers,
-    private val sharedIconData: SharedIconDataHooks? = null,
 ) {
     private val systemUiIdCache = ConcurrentHashMap<String, Int>()
     private val headerIconClaims = HeaderIconClaimRegistry<ImageView, Drawable>()
@@ -359,10 +358,16 @@ internal class NotificationPanelHooks(
         val view = row as? View ?: return
         val rowWrapper = members.expandableRowGetViewWrapper ?: return
         val snapshot = configuration.snapshot
-        val sbn = statusBarNotificationFromRow(row)
+        val sbn = runCatching { statusBarNotificationFromRow(row) }.getOrNull()
         val key = sbn?.key
+        // `rowWrapper` here is the Method itself — it must be invoked on `view` first. Passing
+        // the Method object as the receiver of `headerGetIcon.invoke(...)` threw inside runCatching
+        // and left `icon` (and therefore `tracked`) permanently null.
+        val wrapper = runCatching {
+            rowWrapper.invoke(view)?.let { legacy -> selectHeaderWrapper(view, legacy) }
+        }.getOrNull()
         val icon = runCatching {
-            members.headerGetIcon?.invoke(rowWrapper) as? ImageView
+            wrapper?.let { w -> members.headerGetIcon?.invoke(w) as? ImageView }
         }.getOrNull()
         val shown = icon?.drawable
         val themedClaimBefore = sbn != null && icon != null && shown != null &&
@@ -371,6 +376,11 @@ internal class NotificationPanelHooks(
         val heldBefore = icon != null && sbn != null &&
             themedHeaderRows[icon]?.key == sbn.key
         val tracked = sbn != null && (heldBefore || themedClaimBefore)
+        val forceGate = if (tracked && icon != null) {
+            UnlockReevaluationForceGate(originalIcon = icon)
+        } else {
+            null
+        }
         val rowId = if (tracked) unlockAvatarReevaluationId(row) else 0
         val verdict = if (tracked && icon != null) {
             HostAvatarPresence.evaluate(icon.context, sbn)
@@ -386,7 +396,33 @@ internal class NotificationPanelHooks(
             themedHeaderRows.remove(icon)
             headerPlaceholderGuards.remove(icon)?.stop()
         }
-        reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked)
+        // The force right belongs to the original tracked header icon and is spent only by the
+        // first callback that can actually re-evaluate it. A detached, stale, public-layout or
+        // replaced-control callback stays ordinary and must not burn that one chance.
+        fun currentHeaderWrapper(): Any? = runCatching {
+            rowWrapper.invoke(view)?.let { legacy -> selectHeaderWrapper(view, legacy) }
+        }.getOrNull()
+        fun reapply() {
+            val currentWrapper = currentHeaderWrapper()
+            val currentIcon = runCatching {
+                currentWrapper?.let { members.headerGetIcon?.invoke(it) as? ImageView }
+            }.getOrNull()
+            val force = forceGate?.shouldForce(
+                attached = view.isAttachedToWindow,
+                snapshotCurrent = configuration.isCurrent(snapshot),
+                sameNotification = key != null &&
+                    runCatching { statusBarNotificationFromRow(row)?.key }.getOrNull() == key,
+                showingPublic = isShowingPublicLayout(row),
+                currentIcon = currentIcon,
+            ) == true
+            reapplyRowIcon(
+                view,
+                rowWrapper,
+                forceReevaluate = force,
+                preferredWrapper = currentWrapper,
+            )
+        }
+        reapply()
         if (tracked && sbn != null) {
             val requestedAfter = postKey?.let { hostPassRequestedAt[it] }
             diagnostics.report(
@@ -418,12 +454,12 @@ internal class NotificationPanelHooks(
                 currentKey = runCatching { statusBarNotificationFromRow(row)?.key }.getOrNull(),
             )
         }
-        view.post { if (canReapply()) reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked) }
+        view.post { if (canReapply()) reapply() }
         view.postDelayed(
-            { if (canReapply()) reapplyRowIcon(view, rowWrapper, forceReevaluate = tracked) },
+            { if (canReapply()) reapply() },
             PANEL_RETRY_DELAY_MILLIS,
         )
-        // One line per half minute: the only question this has to answer in a log is whether
+        // One line every five seconds: the only question this has to answer in a log is whether
         // `setHideSensitive` is the callback ColorOS actually uses for the unlock transition, and
         // if it is not, every row that arrived on the lock screen stays native with no trace at all.
         diagnostics.report(
@@ -434,7 +470,7 @@ internal class NotificationPanelHooks(
                 "row" to (row.javaClass.simpleName),
                 "revision" to snapshot.revision,
             ),
-            occurrence = OccurrencePolicy.RateLimited("panel:leave_public_form", 30_000L),
+            occurrence = OccurrencePolicy.RateLimited("panel:leave_public_form", 5_000L),
         )
     }
 
@@ -585,7 +621,10 @@ internal class NotificationPanelHooks(
      * composition on every attempt.
      */
     private fun rowNeedsDrawPass(row: View, rowWrapper: Method): Boolean = runCatching {
-        val wrapper = rowWrapper.invoke(row) ?: return@runCatching true
+        val legacyWrapper = rowWrapper.invoke(row) ?: return@runCatching true
+        if (legacyWrapper.iconTarget != PanelIconTarget.Header) return@runCatching false
+        if (!legacyWrapper.supportsHeaderIcon()) return@runCatching false
+        val wrapper = selectHeaderWrapper(row, legacyWrapper)
         if (wrapper.iconTarget != PanelIconTarget.Header) return@runCatching false
         if (!wrapper.supportsHeaderIcon()) return@runCatching false
         val icon = members.headerGetIcon?.invoke(wrapper) as? ImageView ?: return@runCatching true
@@ -685,9 +724,10 @@ internal class NotificationPanelHooks(
         row: View,
         rowWrapper: Method,
         forceReevaluate: Boolean = false,
+        preferredWrapper: Any? = null,
     ): Boolean {
         if (!row.isAttachedToWindow) return false
-        val wrapper = try {
+        val legacyWrapper = try {
             rowWrapper.invoke(row)
         } catch (exception: Throwable) {
             diagnostics.runtimeFailure(
@@ -700,10 +740,13 @@ internal class NotificationPanelHooks(
         } ?: return false
         // The collapsed summary has its own hooks (initIcon / flushIcon) which already hold a
         // long-lived guard for it; running this pass on top would stack a second one per regroup.
-        if (wrapper.iconTarget != PanelIconTarget.Header) return false
+        if (legacyWrapper.iconTarget != PanelIconTarget.Header) return false
         // A custom-view row has no header icon; invoking the header Method on it throws and that
         // exception escapes into onLayout. Same check the caller used, repeated because this is the
         // last unprotected invoke on the draw/layout path.
+        if (!legacyWrapper.supportsHeaderIcon()) return false
+        val wrapper = selectHeaderWrapper(row, legacyWrapper, preferredWrapper)
+        if (wrapper.iconTarget != PanelIconTarget.Header) return false
         if (!wrapper.supportsHeaderIcon()) return false
         applyPanelIcon(
             wrapper = wrapper,
@@ -711,6 +754,7 @@ internal class NotificationPanelHooks(
             target = PanelIconTarget.Header,
             skipIfAlreadyApplied = true,
             forceReevaluate = forceReevaluate,
+            refreshVisibleWrapperOnRetry = true,
         )
         val icon = runCatching { members.headerGetIcon?.invoke(wrapper) as? ImageView }
             .getOrNull() ?: return false
@@ -720,9 +764,10 @@ internal class NotificationPanelHooks(
     }
 
     /**
-     * One record per reason per minute: opening the shade walks dozens of rows, and the only thing
-     * this line has to answer is whether a row was ever reached at all — that is the difference
-     * between "the hooks never fired for this row type" and "we wrote and the host overwrote us".
+     * One record per reason and detail every ten seconds: opening the shade walks dozens of rows,
+     * and the only thing this line has to answer is whether a row was ever reached at all — that is
+     * the difference between "the hooks never fired for this row type" and "we wrote and the host
+     * overwrote us".
      */
     private fun reportRowSkipped(reason: String, detail: String, snapshot: RuntimeSnapshot) {
         diagnostics.report(
@@ -730,7 +775,10 @@ internal class NotificationPanelHooks(
             event = DiagnosticEvent.PanelRowSkipped,
             message = "面板行未替换主题图标：$reason",
             attributes = mapOf("detail" to detail, "revision" to snapshot.revision),
-            occurrence = OccurrencePolicy.RateLimited("panel:row_skipped:$reason", 60_000L),
+            occurrence = OccurrencePolicy.RateLimited(
+                "panel:row_skipped:$reason:$detail",
+                10_000L,
+            ),
         )
     }
 
@@ -760,12 +808,6 @@ internal class NotificationPanelHooks(
                     occurrence = OccurrencePolicy.Once("hidden_content_icon_missing:$packageName"),
                 )
                 return false
-            }
-            // When the C1 data layer already feeds this exact theme artwork into the public
-            // icon slot, do not write the drawable from the View layer at all; only fix tint.
-            if (sharedIconData?.isDataLayerArtwork(sbn.key, iconView.drawable) == true) {
-                clearDataLayerTint(iconView)
-                return true
             }
             val existing = publicIconGuards[iconView]
             val guard = if (existing != null && existing.isBoundTo(sbn.key)) {
@@ -806,17 +848,6 @@ internal class NotificationPanelHooks(
         findViewById<ImageView>(android.R.id.icon)?.let { return it }
         val id = systemUiId("icon")
         return if (id != 0) findViewById(id) else null
-    }
-
-    /** Tint-only cleanup for slots whose Drawable is supplied by the C1 data layer. */
-    private fun clearDataLayerTint(icon: ImageView) {
-        if (icon.imageTintList == null && icon.colorFilter == null &&
-            icon.drawable?.colorFilter == null
-        ) return
-        icon.imageTintList = null
-        icon.clearColorFilter()
-        icon.drawable?.colorFilter = null
-        icon.invalidate()
     }
 
     /** Public-layout icon guards; one per icon view, so a re-run reuses the existing one. */
@@ -3115,6 +3146,8 @@ internal class NotificationPanelHooks(
         skipIfAlreadyApplied: Boolean = false,
         /** Unlock path only: re-check the avatar even though the themed icon is still claimed. */
         forceReevaluate: Boolean = false,
+        /** Ordinary-row reapply only: on the deferred icon retry, select the visible header again. */
+        refreshVisibleWrapperOnRetry: Boolean = false,
     ) {
         val snapshot = expectedSnapshot ?: configuration.snapshot
         if (expectedSnapshot != null && !configuration.isCurrent(snapshot)) return
@@ -3146,8 +3179,18 @@ internal class NotificationPanelHooks(
                 if (allowDeferredLookup && rowView != null) {
                     rowView.post {
                         if (configuration.isCurrent(snapshot)) {
+                            val retryWrapper = if (refreshVisibleWrapperOnRetry &&
+                                target == PanelIconTarget.Header
+                            ) {
+                                val legacy = runCatching {
+                                    members.expandableRowGetViewWrapper?.invoke(rowView)
+                                }.getOrNull()
+                                legacy?.let { selectHeaderWrapper(rowView, it) } ?: wrapper
+                            } else {
+                                wrapper
+                            }
                             applyPanelIcon(
-                                wrapper = wrapper,
+                                wrapper = retryWrapper,
                                 rowCandidate = row,
                                 target = target,
                                 expectedSnapshot = snapshot,
@@ -3188,31 +3231,7 @@ internal class NotificationPanelHooks(
             }
             // "Hide notification content" shows the public (redacted) layout instead of the avatar
             // composition; handle the icon there and stop before the avatar yield runs.
-            if (target == PanelIconTarget.Header) {
-                if (isShowingPublicLayout(row)) {
-                    // Never fall through to private-header theme writes/holds while the public
-                    // (redacted) layout is showing. Doing so used to pin `themedHeaderRows` on the
-                    // private slot during lock-screen hidden-content binds, which later suppressed
-                    // avatar re-evaluation for the very row that only needed unlock/re-post.
-                    applyHiddenContentIcon(row)
-                    runCatching { members.headerGetIcon?.invoke(wrapper) as? ImageView }
-                        .getOrNull()
-                        ?.let { privateIcon ->
-                            headerPlaceholderGuards.remove(privateIcon)?.stop()
-                            themedHeaderRows.remove(privateIcon)
-                        }
-                    return
-                }
-                if (applyHiddenContentIcon(row)) return
-                // C1 opt-in mode: the host's own SharedIconManager pass supplied this theme icon
-                // to the slot; leave the drawable alone so the host stays the single writer.
-                if (sharedIconData?.isDataLayerArtwork(sbn.key, icon.drawable) == true) {
-                    clearDataLayerTint(icon)
-                    headerPlaceholderGuards.remove(icon)?.stop()
-                    themedHeaderRows.remove(icon)
-                    return
-                }
-            }
+            if (target == PanelIconTarget.Header && applyHiddenContentIcon(row)) return
             // The collapsed group row is the app's own summary and never carries a contact avatar,
             // so it keeps the configured icon source instead of yielding to the host.
             val plan = if (target == PanelIconTarget.OplusGroupSummary) {
@@ -3553,7 +3572,8 @@ internal class NotificationPanelHooks(
      *
      * 单次校验会输给更慢的宿主：日志里 `icon.reapplied` 与仍未替换的行同时存在，说明回填窗口
      * 可以晚于 256ms。因此这里按 256 / 512 / 1024 / 2048ms 递增复查 [MAX_ICON_VERIFY_PASSES] 轮，
-     * 每轮只在 drawable 已不是我们写的那张时补铺，实例一致就安静地进入下一轮。
+     * 每轮只在 drawable 已不是我们写的那张时补铺，实例一致就直接进入下一轮；普通 Header 的
+     * 首次校验另记一条按包名限频、受详细诊断开关控制的仅观察结果，不改变补铺判定。
      *
      * 只针对模块接管的行（`plan != null`），所以不会和让路头像互相拉扯 —— 让路时
      * `applyPanelIcon` 直接返回、把头像槽交给宿主，不存在本模块写下的 drawable 需要补铺。
@@ -3573,12 +3593,58 @@ internal class NotificationPanelHooks(
         val rowView = row as? View ?: return
         rowView.postDelayed({
             try {
+                if (pass == 0 && target == PanelIconTarget.Header) {
+                    // Observation only: a successful claim proves the write happened, not that the
+                    // row still shows it. Check the actual control on the first verification beat.
+                    val snapshotCurrent = configuration.isCurrent(snapshot)
+                    val observedKey = runCatching {
+                        statusBarNotificationFromRow(row)?.key
+                    }.getOrNull()
+                    if (PanelAvatarReevaluationPolicy.shouldRecordHeaderVerification(
+                            snapshotCurrent = snapshotCurrent,
+                            currentKey = observedKey,
+                            expectedKey = sbn.key,
+                        )
+                    ) {
+                        // A resolved visible wrapper is the control this row is drawing, even when
+                        // its icon is already gone; only a failed resolution falls back to the
+                        // wrapper this verification chain was started with.
+                        val observedWrapper = resolveVisibleHeaderWrapper(rowView) ?: wrapper
+                        val currentIcon = runCatching {
+                            members.headerGetIcon?.invoke(observedWrapper) as? ImageView
+                        }.getOrNull()
+                        diagnostics.report(
+                            level = DiagnosticLevel.Debug,
+                            event = DiagnosticEvent.IconReapplied,
+                            message = "普通 Header 图标写入后首次校验观察（仅记录当前控件状态，不代表替换成功）",
+                            attributes = mapOf(
+                                "package" to sbn.packageName,
+                                "sameInstance" to (currentIcon != null && currentIcon === icon),
+                                "attached" to currentIcon?.isAttachedToWindow,
+                                "isShown" to currentIcon?.isShown,
+                                "drawableSame" to (currentIcon != null && currentIcon.drawable === written),
+                                "showingPublic" to isShowingPublicLayout(row),
+                            ),
+                            occurrence = OccurrencePolicy.RateLimited(
+                                "panel:header_verify_observe:${sbn.packageName}",
+                                60_000L,
+                            ),
+                        )
+                    }
+                }
                 if (!configuration.isCurrent(snapshot) || !icon.isAttachedToWindow) return@postDelayed
                 // See verifyGroupSummaryIconAfterWrite: an unbound entry must not end the chain.
                 val currentKey = statusBarNotificationFromRow(row)?.key
-                if (currentKey != null && currentKey != sbn.key) return@postDelayed
+                if (PanelAvatarReevaluationPolicy.endsHeaderVerificationChain(currentKey, sbn.key)) {
+                    return@postDelayed
+                }
+                val currentWrapper = if (target == PanelIconTarget.Header) {
+                    resolveVisibleHeaderWrapper(rowView) ?: wrapper
+                } else {
+                    wrapper
+                }
                 if (icon.drawable === written) {
-                    verifyIconAfterWrite(icon, wrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
+                    verifyIconAfterWrite(icon, currentWrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
                     return@postDelayed
                 }
                 diagnostics.report(
@@ -3595,7 +3661,7 @@ internal class NotificationPanelHooks(
                     icon.applyRenderPlan(reapplyPlan, target)
                 } else {
                     applyPanelIcon(
-                        wrapper = wrapper,
+                        wrapper = currentWrapper,
                         rowCandidate = row,
                         target = target,
                         expectedSnapshot = snapshot,
@@ -3603,7 +3669,7 @@ internal class NotificationPanelHooks(
                         verifyAfterWrite = false,
                     )
                 }
-                verifyIconAfterWrite(icon, wrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
+                verifyIconAfterWrite(icon, currentWrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
             } catch (exception: Throwable) {
                 diagnostics.runtimeFailure(
                     scope = "panel:icon_reapply",
@@ -4675,9 +4741,6 @@ internal class NotificationPanelHooks(
             // A detached view never draws; if this does fire while the row is between layouts just
             // wait — [onViewAttachedToWindow] re-arms the listener anyway.
             if (!icon.isAttachedToWindow) return true
-            // While the row renders its redacted public layout, never write to its private header
-            // slot from the pre-draw guard (privacy + no hold pinned behind the public layout).
-            if (row != null && isShowingPublicLayout(row)) return true
             // A reloaded configuration swaps the snapshot instance, so every guard from the
             // previous one is stale. Dropping it left the row to the host for the rest of the
             // session (only a restart brought the theme icon back), so re-arm instead.
@@ -5047,6 +5110,58 @@ internal class NotificationPanelHooks(
         val entry = members.expandableRowGetEntry.invoke(row) ?: return null
         return members.notificationEntryGetSbn.invoke(entry) as? StatusBarNotification
     }
+
+    private fun selectHeaderWrapper(
+        row: View,
+        legacyWrapper: Any,
+        preferredWrapper: Any? = null,
+    ): Any = resolveVisibleHeaderWrapper(row, legacyWrapper, preferredWrapper) ?: legacyWrapper
+
+    /**
+     * A visible wrapper is used only for an ordinary, non-public header row whose legacy wrapper is
+     * already a usable header and whose candidate belongs to this very row. Every other case returns
+     * null so the caller keeps its existing control.
+     */
+    private fun resolveVisibleHeaderWrapper(
+        row: View,
+        legacyWrapper: Any? = null,
+        preferredWrapper: Any? = null,
+    ): Any? {
+        val legacy = legacyWrapper
+            ?: runCatching { members.expandableRowGetViewWrapper?.invoke(row) }.getOrNull()
+            ?: return null
+        val sbn = runCatching { statusBarNotificationFromRow(row) }.getOrNull() ?: return null
+        val eligible = PanelAvatarReevaluationPolicy.shouldTryVisibleWrapper(
+            targetIsHeader = true,
+            oplusGroupWrapperAvailable = members.oplusGroupWrapper != null,
+            legacyWrapperIsHeader = legacy.iconTarget == PanelIconTarget.Header,
+            legacyWrapperSupportsHeaderIcon = legacy.supportsHeaderIcon(),
+            showingPublic = isShowingPublicLayout(row),
+            sbnKnown = true,
+            groupSummary = HostAvatarPresence.isGroupSummary(sbn),
+            keyIsGroupChild = sbn.key.contains("|g:"),
+        )
+        if (!eligible) return null
+        if (preferredWrapper != null) {
+            // An instance already selected for this pass (the unlock force gate's control) is kept
+            // or dropped as a whole: picking a different visible wrapper here would break the
+            // control identity the gate has just checked, so an unusable one falls back to legacy.
+            return preferredWrapper.takeIf { isUsableVisibleHeaderWrapper(row, it) }
+        }
+        val candidate = runCatching {
+            members.expandableRowGetVisibleViewWrapper?.invoke(row)
+        }.getOrNull() ?: return null
+        return candidate.takeIf { isUsableVisibleHeaderWrapper(row, it) }
+    }
+
+    private fun isUsableVisibleHeaderWrapper(row: View, candidate: Any): Boolean = runCatching {
+        PanelAvatarReevaluationPolicy.isUsableVisibleWrapper(
+            candidateAvailable = true,
+            candidateIsHeader = candidate.iconTarget == PanelIconTarget.Header,
+            candidateSupportsHeaderIcon = candidate.supportsHeaderIcon(),
+            sameRow = members.notificationViewWrapperRow.get(candidate) === row,
+        )
+    }.getOrDefault(false)
 
     private val Any.iconTarget: PanelIconTarget
         get() = if (members.oplusGroupWrapper?.isInstance(this) == true) {

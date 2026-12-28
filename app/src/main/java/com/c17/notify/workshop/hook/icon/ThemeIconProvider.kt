@@ -120,39 +120,18 @@ internal class ThemeIconProvider(
      */
     fun peekCached(context: Context, packageName: String): Bitmap? = try {
         val configuration = iconConfiguration.read(context)
-        val key = buildCacheKey(context, packageName, USER_HANDLE_ALL, configuration)
+        val key = CacheKey(
+            packageName = packageName,
+            userId = USER_HANDLE_ALL,
+            uiMode = configuration.uiMode,
+            themeChanged = configuration.themeChanged,
+            themeChangedFlags = configuration.themeChangedFlags,
+            uxIconConfig = configuration.uxIconConfig,
+        )
         cachedEntry(key)?.takeIf { !it.isExpired() }?.let { (it.result as? CacheResult.Hit)?.bitmap }
     } catch (_: Exception) {
         null
     }
-
-    /**
-     * Notification-scoped cache-only lookup using the exact [CacheKey] [resolve] populates.
-     * Never touches the UxIcon engine or binder, so it is safe on SystemUI's main thread.
-     */
-    fun peekCached(context: Context, sbn: StatusBarNotification): Bitmap? {
-        val packageName = sbn.packageName?.takeIf { it.isNotBlank() } ?: return null
-        return try {
-            val key = buildCacheKey(context, packageName, sbn.publicUserId)
-            cachedEntry(key)?.takeIf { !it.isExpired() }?.let { (it.result as? CacheResult.Hit)?.bitmap }
-        } catch (_: Exception) {
-            null
-        }
-    }
-
-    private fun buildCacheKey(
-        context: Context,
-        packageName: String,
-        userId: Int,
-        configuration: OplusIconConfiguration = iconConfiguration.read(context),
-    ): CacheKey = CacheKey(
-        packageName = packageName,
-        userId = userId,
-        uiMode = configuration.uiMode,
-        themeChanged = configuration.themeChanged,
-        themeChangedFlags = configuration.themeChangedFlags,
-        uxIconConfig = configuration.uxIconConfig,
-    )
 
     @Volatile
     var cacheGeneration: Long = 0L

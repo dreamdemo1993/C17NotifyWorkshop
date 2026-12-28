@@ -13,7 +13,7 @@
 | 项目 | 值 |
 | --- | --- |
 | 项目 / 英文名 | `C17NotifyWorkshop` |
-| 当前版本 | `v2.5`（versionCode `2026122801`） |
+| 当前版本 | `v3.0`（versionCode `2026122901`） |
 | 桌面显示名 | `C17通知工坊` |
 | 应用 ID | `com.c17.notify.workshop` |
 | Kotlin namespace / 入口包名 | `com.c17.notify.workshop` |
@@ -62,7 +62,7 @@ App 内「关于 → 检查更新」读取本仓库的 Releases。
 
 规则图标单独同步：首页「更新规则」按钮拉取ANIP清单，无后台自动同步；补充规则应向 ANIP 提交。
 
-完整更新记录见 [CHANGELOG.md](CHANGELOG.md)，当前版本请先阅读 [v1.0 更新日志](release-notes/v1.0.md)。
+完整更新记录见 [CHANGELOG.md](CHANGELOG.md)，当前版本请先阅读 [v3.0 更新日志](release-notes/v3.0.md)。
 
 ## 流体云
 

@@ -138,6 +138,11 @@ internal class SystemUiConfiguration(
                     attributes = mapOf(
                         "revision" to candidate.revision,
                         "rules" to candidate.rules.size,
+                        "configLoaded" to candidate.configLoaded,
+                        "rulesEnabled" to candidate.config.rulesEnabled,
+                        "panelIconReplacementEnabled" to
+                            candidate.config.panelIconReplacementEnabled,
+                        "panelThemeIconsEnabled" to candidate.resolver.panelThemeIconsEnabled(),
                     ),
                     occurrence = OccurrencePolicy.Once("$processName:${candidate.revision}"),
                 )

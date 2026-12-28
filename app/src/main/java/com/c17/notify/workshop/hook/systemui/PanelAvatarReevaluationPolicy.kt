@@ -41,4 +41,89 @@ internal object PanelAvatarReevaluationPolicy {
         attached &&
         !showingPublic &&
         (initialKey == null || currentKey == initialKey)
+
+    /**
+     * Whether a row may prefer the host's currently visible wrapper over the legacy
+     * `getNotificationViewWrapper()` result.
+     *
+     * Only ordinary header rows qualify: the legacy wrapper must already be a usable header
+     * wrapper and the host wrapper class must be known, so an unknown build or a group row never
+     * switches containers. Public rows and aggregated notifications keep the legacy wrapper too.
+     */
+    fun shouldTryVisibleWrapper(
+        targetIsHeader: Boolean,
+        oplusGroupWrapperAvailable: Boolean,
+        legacyWrapperIsHeader: Boolean,
+        legacyWrapperSupportsHeaderIcon: Boolean,
+        showingPublic: Boolean,
+        sbnKnown: Boolean,
+        groupSummary: Boolean,
+        keyIsGroupChild: Boolean,
+    ): Boolean = targetIsHeader &&
+        oplusGroupWrapperAvailable &&
+        legacyWrapperIsHeader &&
+        legacyWrapperSupportsHeaderIcon &&
+        !showingPublic &&
+        sbnKnown &&
+        !groupSummary &&
+        !keyIsGroupChild
+
+    /**
+     * A visible-wrapper candidate may replace the legacy wrapper only when it is a usable header
+     * wrapper belonging to this very row. The host can return a group container wrapper or another
+     * row's wrapper from `getVisibleNotificationViewWrapper()`, so identity matters.
+     */
+    fun isUsableVisibleWrapper(
+        candidateAvailable: Boolean,
+        candidateIsHeader: Boolean,
+        candidateSupportsHeaderIcon: Boolean,
+        sameRow: Boolean,
+    ): Boolean = candidateAvailable &&
+        candidateIsHeader &&
+        candidateSupportsHeaderIcon &&
+        sameRow
+
+    /**
+     * The first verification observation is attributed to the written notification only while the
+     * snapshot is current and the row still carries the same non-null key. A missing key is not
+     * attributed, but it does not end the verification chain either.
+     */
+    fun shouldRecordHeaderVerification(
+        snapshotCurrent: Boolean,
+        currentKey: String?,
+        expectedKey: String,
+    ): Boolean = snapshotCurrent && currentKey != null && currentKey == expectedKey
+
+    /** Only a different non-null key rebinds the row; an unbound entry must not end the chain. */
+    fun endsHeaderVerificationChain(currentKey: String?, expectedKey: String): Boolean =
+        currentKey != null && currentKey != expectedKey
+}
+
+/**
+ * One-shot force right for the post-unlock re-evaluation.
+ *
+ * The right is tied to the header icon that was tracked before leaving the public layout. It is
+ * spent only by the first callback that is attached, still on the same snapshot and notification,
+ * not showing the public layout and still looking at that very icon. A replaced control loses the
+ * old right; a detached, stale or public-layout callback leaves it available for a later one.
+ */
+internal class UnlockReevaluationForceGate(private val originalIcon: Any) {
+    private var available = true
+
+    fun shouldForce(
+        attached: Boolean,
+        snapshotCurrent: Boolean,
+        sameNotification: Boolean,
+        showingPublic: Boolean,
+        currentIcon: Any?,
+    ): Boolean {
+        if (!available || currentIcon == null) return false
+        if (currentIcon !== originalIcon) {
+            available = false
+            return false
+        }
+        if (!attached || !snapshotCurrent || !sameNotification || showingPublic) return false
+        available = false
+        return true
+    }
 }

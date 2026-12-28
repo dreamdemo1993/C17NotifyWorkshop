@@ -78,6 +78,11 @@ internal data class PanelMembers(
     val expandableRowGetEntry: Method,
     /** `ExpandableNotificationRow.getNotificationViewWrapper()` — row back to its header wrapper. */
     val expandableRowGetViewWrapper: Method?,
+    /**
+     * `ExpandableNotificationRow.getVisibleNotificationViewWrapper()` — the wrapper for the layout
+     * the row is currently showing. Optional: builds without it keep the legacy accessor only.
+     */
+    val expandableRowGetVisibleViewWrapper: Method?,
     val headerOnContentUpdated: Method?,
     val headerResolveHeaderViews: Method?,
     val headerSetIsChildInGroup: Method?,
@@ -133,14 +138,6 @@ internal data class PackageIconResolverMembers(
     val getHeaderIconBadgeDrawable: Method?,
     val removeHeaderIconBadgeDrawable: Method?,
     val getContext: Method?,
-)
-
-internal data class SharedIconDataMembers(
-    val getSharedNotificationIcon: Method,
-    val notificationEntryGetSbn: Method,
-    val notificationEntryGetKey: Method?,
-    val entryGetRow: Method?,
-    val rowShouldShowPublic: Method?,
 )
 
 internal data class RefreshMembers(
@@ -362,6 +359,11 @@ internal object SystemUiMembers {
         val expandableRowGetViewWrapper = Reflection.findMethodReturning(
             expandableRow,
             "getNotificationViewWrapper",
+            notificationViewWrapper,
+        )
+        val expandableRowGetVisibleViewWrapper = Reflection.findMethodReturning(
+            expandableRow,
+            "getVisibleNotificationViewWrapper",
             notificationViewWrapper,
         )
         if (
@@ -704,6 +706,7 @@ internal object SystemUiMembers {
             stackOnViewAdded = stackOnViewAdded,
             stackOnLayout = stackOnLayout,
             expandableRowGetViewWrapper = expandableRowGetViewWrapper,
+            expandableRowGetVisibleViewWrapper = expandableRowGetVisibleViewWrapper,
             groupIconInitIconViewColor = groupIconInitIconViewColor,
             groupIconInitPillBgAndNumberColor = groupIconInitPillBgAndNumberColor,
             groupIconInitEntryIconDrawable = groupIconInitEntryIconDrawable,
@@ -1433,77 +1436,6 @@ internal object SystemUiMembers {
         )
     }
 
-    /**
-     * `SharedIconManagerImpl.getSharedNotificationIcon(NotificationEntry, boolean, Continuation)` —
-     * ColorOS 17.99's shared Drawable source behind header `mIcon`, header corner badge, collapsed
-     * group summary icons and group colour tasks. Used by [SharedIconDataHooks] for Step 0 read-only
-     * probes and the opt-in (default OFF) C1 data-layer replacement.
-     */
-    fun resolveSharedIconData(
-        classLoader: ClassLoader,
-        diagnostics: Diagnostics,
-    ): SharedIconDataMembers? {
-        val notificationEntry = loadOptional(NOTIFICATION_ENTRY, classLoader) ?: return null
-        val expandableRow = loadOptional(EXPANDABLE_ROW, classLoader)
-        val implClass = loadOptional(SHARED_ICON_MANAGER_IMPL, classLoader)
-            ?: findClassBySimpleName(classLoader, SHARED_ICON_MANAGER_SIMPLE_NAME)
-        if (implClass == null) {
-            diagnostics.memberMissing(
-                scope = "systemui:shared_icon:class",
-                message = "未找到 SharedIconManagerImpl，跳过共享图标数据层探针与 C1 替换",
-            )
-            return null
-        }
-        val method = Reflection.findMethodReturning(
-            implClass,
-            "getSharedNotificationIcon",
-            null,
-            notificationEntry,
-            Boolean::class.javaPrimitiveType!!,
-            null,
-        ) ?: implClass.declaredMethods.firstOrNull { candidate ->
-            candidate.name == "getSharedNotificationIcon" &&
-                candidate.parameterTypes.size == 3 &&
-                candidate.parameterTypes[0] == notificationEntry &&
-                candidate.parameterTypes[1] == Boolean::class.javaPrimitiveType
-        }?.also { it.isAccessible = true }
-        val getSbn = Reflection.findMethodReturning(
-            notificationEntry,
-            "getSbn",
-            StatusBarNotification::class.java,
-        )
-        if (method == null || getSbn == null) {
-            diagnostics.memberMissing(
-                scope = "systemui:shared_icon:method",
-                message = "未找到 getSharedNotificationIcon(NotificationEntry, boolean, Continuation) 或 getSbn",
-            )
-            return null
-        }
-        val entryGetRow = Reflection.findMethodReturning(
-            notificationEntry,
-            "getRow",
-            expandableRow,
-        )
-        val rowShouldShowPublic = expandableRow?.let {
-            Reflection.findMethodReturning(
-                it,
-                "shouldShowPublic",
-                Boolean::class.javaPrimitiveType!!,
-            )
-        }
-        return SharedIconDataMembers(
-            getSharedNotificationIcon = method,
-            notificationEntryGetSbn = getSbn,
-            notificationEntryGetKey = Reflection.findMethodReturning(
-                notificationEntry,
-                "getKey",
-                String::class.java,
-            ),
-            entryGetRow = entryGetRow,
-            rowShouldShowPublic = rowShouldShowPublic,
-        )
-    }
-
     private class ClassResolver(
         private val classLoader: ClassLoader,
         private val diagnostics: Diagnostics,
@@ -1605,9 +1537,6 @@ internal object SystemUiMembers {
     // composes an icon itself (contact avatar badge, expanded group rows, lock-screen icon list).
     private const val PACKAGE_ICON_RESOLVER_SIMPLE_NAME = "NotificationResolverExImpl"
     private const val PACKAGE_ICON_METHOD = "getPackageIconForNotification"
-    private const val SHARED_ICON_MANAGER_IMPL =
-        "com.oplus.systemui.notification.icon.SharedIconManagerImpl"
-    private const val SHARED_ICON_MANAGER_SIMPLE_NAME = "SharedIconManagerImpl"
     private val PACKAGE_ICON_RESOLVER_CANDIDATES = arrayOf(
         "com.oplus.systemui.statusbar.notification.util.NotificationResolverExImpl",
         "com.oplus.systemui.statusbar.notification.NotificationResolverExImpl",

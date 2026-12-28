@@ -16,10 +16,11 @@ internal class YukiHookDiagnosticSink(
     private val processName: String,
 ) : DiagnosticSink {
     override fun write(record: DiagnosticRecord) {
-        // The formal release stays quiet for routine noise: only genuine runtime failures (Error)
-        // and the explicitly traced icon decisions are written. Everything else (hook installed,
-        // config published, per-notification debug chatter) remains source-build only.
-        val traced = record.event in TRACED_EVENTS
+        // The detailed-diagnostics master switch is checked by Diagnostics before records reach
+        // this sink, so with it off nothing is written (including Error). With it on, Release also
+        // keeps low-frequency module/hook/config lifecycle records and the explicitly traced icon
+        // decisions; per-notification chatter remains source-build only.
+        val traced = record.event in TRACED_EVENTS || record.event in LOW_FREQUENCY_EVENTS
         if (record.level != DiagnosticLevel.Error && !traced) return
         val contextualRecord = record.copy(
             attributes = mapOf("process" to processName) + record.attributes,
@@ -62,7 +63,10 @@ internal class HookRegistrar(
                         )
                     }
             }
-            diagnostics.debug(
+            // Use report(Debug), not debug(): R8 strips Diagnostics.debug in Release, which would
+            // hide hook-install evidence even after the detailed-diagnostics switch is enabled.
+            diagnostics.report(
+                level = DiagnosticLevel.Debug,
                 event = DiagnosticEvent.HookInstalled,
                 message = "Hook 已安装",
                 attributes = attributes(id),
@@ -134,6 +138,21 @@ internal fun Diagnostics.installationFailure(
 private const val RUNTIME_LOG_INTERVAL_MILLIS = 60_000L
 
 /**
+ * Low-frequency records that answer "did the module load and install its hooks, and did the
+ * SystemUI configuration actually publish?" without per-notification chatter. They remain gated
+ * by the detailed-diagnostics switch, which is off by default.
+ */
+private val LOW_FREQUENCY_EVENTS = setOf(
+    DiagnosticEvent.ModuleLoaded,
+    DiagnosticEvent.HookInstalled,
+    DiagnosticEvent.MemberMissing,
+    DiagnosticEvent.HookInstallFailed,
+    DiagnosticEvent.HookRuntimeFailed,
+    DiagnosticEvent.ConfigLoaded,
+    DiagnosticEvent.ConfigLoadFailed,
+)
+
+/**
  * Icon decisions worth one line in a user-submitted LSPosed log even on a release build: they are
  * already rate-limited at the call site and answer the usual question "why is this row not themed".
  */
@@ -147,9 +166,6 @@ private val TRACED_EVENTS = setOf(
     DiagnosticEvent.PublicIconStability,
     DiagnosticEvent.UnlockAvatarReevaluate,
     DiagnosticEvent.PackageIconResolved,
-    // Step 0 read-only probes for SharedIconManager plus the opt-in C1 data-layer switch state.
-    // Rate-limited / once-per-bucket at the call site so release logs stay bounded.
-    DiagnosticEvent.SharedIconDataProbe,
     // Rate-limited to one line per reason per minute, and the only record that tells "the row was
     // never reached" apart from "we wrote and the host took the icon back".
     DiagnosticEvent.PanelRowSkipped,
