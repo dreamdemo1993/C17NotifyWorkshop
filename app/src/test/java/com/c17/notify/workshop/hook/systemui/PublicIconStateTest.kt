@@ -16,32 +16,95 @@ class PublicIconStateTest {
         state.rememberVerifiedTheme(icon)
         assertEquals(
             Action.Keep,
-            state.evaluate(icon, tinted = false, forceRefresh = false, now = 0L) { false },
+            state.evaluate(icon, tinted = false, forceRefresh = false, now = 0L),
         )
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(null, tinted = false, forceRefresh = false, now = 1L) { true },
+            state.evaluate(null, tinted = false, forceRefresh = false, now = 1L),
         )
         assertEquals(
             Action.ClearTint,
-            state.evaluate(icon, tinted = true, forceRefresh = false, now = 2L) { true },
+            state.evaluate(icon, tinted = true, forceRefresh = false, now = 2L),
         )
     }
 
     @Test
-    fun hostPhotoIsInspectedOnceAndNeverRepairedJustBecauseOfTint() {
-        val state = PublicIconState<Any>(null)
+    fun hostPhotoAndBadgeAreRestoredFromCacheForBothBindingAndPreDraw() {
+        val theme = Any()
         val photo = Any()
+        for (fromBinding in listOf(false, true)) {
+            val state = PublicIconState<Any>(null)
+            state.rememberVerifiedTheme(theme)
+            assertEquals(
+                Action.RestoreCached,
+                state.evaluate(
+                    photo,
+                    tinted = true,
+                    forceRefresh = false,
+                    now = 0L,
+                    replaceUnverified = fromBinding,
+                ),
+            )
+            assertEquals(PublicIconState.State.Stable, state.state)
+            assertEquals(1, state.consecutiveRepairs)
+            assertSame(theme, state.verifiedTheme)
+        }
+    }
+
+    @Test
+    fun hostPhotoWithoutCacheResolvesThemeForBothBindingAndPreDraw() {
+        val photo = Any()
+        for (fromBinding in listOf(false, true)) {
+            val state = PublicIconState<Any>(null)
+            assertEquals(
+                Action.ResolveTheme,
+                state.evaluate(
+                    photo,
+                    tinted = false,
+                    forceRefresh = false,
+                    now = 0L,
+                    replaceUnverified = fromBinding,
+                ),
+            )
+            assertEquals(PublicIconState.State.Stable, state.state)
+        }
+    }
+
+    @Test
+    fun cooldownObservesThenRestoresCachedThemeAgainAtDeadline() {
+        val theme = Any()
+        val state = PublicIconState(theme)
+        state.rememberVerifiedTheme(theme)
+        repeat(PublicIconState.MAX_CONSECUTIVE_REPAIRS) { pass ->
+            assertEquals(
+                Action.RestoreCached,
+                state.evaluate(Any(), tinted = false, forceRefresh = false, now = pass.toLong()),
+            )
+        }
         assertEquals(
-            Action.Keep,
-            state.evaluate(photo, tinted = true, forceRefresh = false, now = 0L) { false },
+            Action.Observe,
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = 100L),
         )
-        assertEquals(PublicIconState.State.HostOverride, state.state)
+        val deadline = state.cooldownUntilMs
+        assertEquals(PublicIconState.State.Cooldown, state.state)
+        for (fromBinding in listOf(false, true)) {
+            assertEquals(
+                Action.Observe,
+                state.evaluate(
+                    Any(),
+                    tinted = false,
+                    forceRefresh = false,
+                    now = deadline - 1L,
+                    replaceUnverified = fromBinding,
+                ),
+            )
+        }
         assertEquals(
-            Action.Keep,
-            state.evaluate(photo, tinted = true, forceRefresh = false, now = 10L) { false },
+            Action.RestoreCached,
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = deadline),
         )
-        assertFalse(state.isOwnedArtwork(photo))
+        assertEquals(PublicIconState.State.Stable, state.state)
+        assertEquals(1, state.consecutiveRepairs)
     }
 
     @Test
@@ -57,10 +120,9 @@ class PublicIconStateTest {
         val hostArtwork = Any()
         state.remember(hostArtwork, moduleArtwork = false)
         assertEquals(
-            Action.Keep,
-            state.evaluate(hostArtwork, tinted = false, forceRefresh = false, now = 0L) { false },
+            Action.RestoreCached,
+            state.evaluate(hostArtwork, tinted = false, forceRefresh = false, now = 0L),
         )
-        // Remembering a host picture must not throw away the verified theme needed for recovery.
         assertTrue(state.isVerifiedThemeShown(theme, tinted = false))
 
         state.reset()

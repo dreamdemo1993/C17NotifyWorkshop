@@ -18,7 +18,6 @@ class PublicIconGuardStatsTest {
         stats.tintFixes = 2
         stats.cacheRestores = 0
         stats.hostOverwrites = 4
-        stats.hostArtwork = 1
         stats.cooldownWaits = 2
         stats.cooldownTrips = 1
         stats.staleDrops = 1

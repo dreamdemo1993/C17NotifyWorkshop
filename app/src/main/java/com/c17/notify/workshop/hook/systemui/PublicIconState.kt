@@ -4,8 +4,8 @@ package com.c17.notify.workshop.hook.systemui
  * Pure state machine behind the lock-screen public-view icon guard.
  *
  * Identity, tint repair, cached restoration and cooldown transitions all live here so the Android
- * adapter only executes the returned [Action]. A [State.Cooldown] pass never returns an action that
- * writes to the view or its drawable.
+ * adapter only executes the returned [Action]. A [State.Cooldown] pass returns [Action.Observe]
+ * (the adapter restores verified artwork before draw when the slot has drifted).
  */
 internal class PublicIconState<T : Any>(
     initial: T?,
@@ -13,7 +13,7 @@ internal class PublicIconState<T : Any>(
     private val cooldownMillis: Long = REPAIR_COOLDOWN_MILLIS,
     private val resolveRetryMillis: Long = RESOLVE_RETRY_MILLIS,
 ) {
-    enum class State { Stable, HostOverride, Cooldown }
+    enum class State { Stable, Cooldown }
 
     enum class Action { Keep, Observe, ClearTint, RestoreCached, ResolveTheme }
 
@@ -66,17 +66,16 @@ internal class PublicIconState<T : Any>(
 
     /**
      * Evaluates one guard observation and performs the matching state transition in one place.
-     *
-     * [isPlaceholder] is only invoked when the current drawable is not the clean verified theme and
-     * [replaceUnverified] is false, keeping the stable identity fast path free of artwork analysis.
+     * Public view never yields to host artwork (photo + badge): anything other than the verified
+     * theme drawable is restored from cache (or resolved), independent of [replaceUnverified].
      */
+    @Suppress("UNUSED_PARAMETER")
     fun evaluate(
         current: T?,
         tinted: Boolean,
         forceRefresh: Boolean,
         now: Long,
         replaceUnverified: Boolean = false,
-        isPlaceholder: () -> Boolean,
     ): Action {
         if (state == State.Cooldown) {
             if (now < cooldownUntilMs) return Action.Observe
@@ -92,15 +91,6 @@ internal class PublicIconState<T : Any>(
                 return budgetedRepair(target = current, now = now, repairAction = Action.ClearTint)
             }
             state = State.Stable
-            resetRepairStreak()
-            nextResolveAtMs = 0L
-            return Action.Keep
-        }
-
-        val needsTheme = current == null || forceRefresh || replaceUnverified || isPlaceholder()
-        if (!needsTheme) {
-            remember(current, moduleArtwork = false)
-            state = State.HostOverride
             resetRepairStreak()
             nextResolveAtMs = 0L
             return Action.Keep

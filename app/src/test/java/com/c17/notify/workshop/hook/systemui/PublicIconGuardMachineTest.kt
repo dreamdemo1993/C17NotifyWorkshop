@@ -15,11 +15,10 @@ class PublicIconGuardMachineTest {
     }
 
     @Test
-    fun stableVerifiedThemeDoesNotRepeatWritesOrPlaceholderInspection() {
+    fun stableVerifiedThemeDoesNotRepeatWritesAcrossBindingAndPreDraw() {
         val theme = Any()
         val state = PublicIconState(theme)
         state.rememberVerifiedTheme(theme)
-        var placeholderChecks = 0
 
         repeat(50) { pass ->
             val action = state.evaluate(
@@ -27,16 +26,12 @@ class PublicIconGuardMachineTest {
                 tinted = false,
                 forceRefresh = false,
                 now = pass * 16L,
-                replaceUnverified = true,
-            ) {
-                placeholderChecks++
-                true
-            }
+                replaceUnverified = pass % 2 == 0,
+            )
             assertEquals(Action.Keep, action)
             assertEquals(State.Stable, state.state)
             assertEquals(0, state.consecutiveRepairs)
         }
-        assertEquals(0, placeholderChecks)
     }
 
     @Test
@@ -56,7 +51,7 @@ class PublicIconGuardMachineTest {
                 tinted = drawableTinted,
                 forceRefresh = false,
                 now = pass * 16L,
-            ) { false }
+            )
             when (action) {
                 Action.ClearTint -> {
                     tintClears++
@@ -74,7 +69,7 @@ class PublicIconGuardMachineTest {
         drawableTinted = false
         assertEquals(
             Action.Keep,
-            state.evaluate(theme, tinted = drawableTinted, forceRefresh = false, now = 100L) { false },
+            state.evaluate(theme, tinted = drawableTinted, forceRefresh = false, now = 100L),
         )
         assertEquals(0, state.consecutiveRepairs)
     }
@@ -88,38 +83,41 @@ class PublicIconGuardMachineTest {
 
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(placeholder, tinted = false, forceRefresh = false, now = 0L) { true },
+            state.evaluate(placeholder, tinted = false, forceRefresh = false, now = 0L),
         )
         // Binding refresh also restores the cache rather than re-resolving.
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(placeholder, tinted = true, forceRefresh = false, now = 1L, replaceUnverified = true) {
-                false
-            },
+            state.evaluate(placeholder, tinted = true, forceRefresh = false, now = 1L, replaceUnverified = true),
         )
         assertEquals(2, state.consecutiveRepairs)
     }
 
     @Test
-    fun nonPlaceholderHostArtworkEntersHostOverrideAndYieldsWhileTinted() {
+    fun nonPlaceholderHostArtworkIsRestoredFromCacheWithoutHostOverride() {
         val theme = Any()
         val hostPhoto = Any()
         val state = PublicIconState<Any>(null)
         state.rememberVerifiedTheme(theme)
 
-        repeat(20) { pass ->
+        for ((index, fromBinding) in listOf(false, true).withIndex()) {
             assertEquals(
-                Action.Keep,
-                state.evaluate(hostPhoto, tinted = true, forceRefresh = false, now = pass * 16L) { false },
+                Action.RestoreCached,
+                state.evaluate(
+                    hostPhoto,
+                    tinted = true,
+                    forceRefresh = false,
+                    now = index * 16L,
+                    replaceUnverified = fromBinding,
+                ),
             )
-            assertEquals(State.HostOverride, state.state)
-            assertEquals(0, state.consecutiveRepairs)
+            assertEquals(State.Stable, state.state)
         }
         assertEquals(theme, state.verifiedTheme)
 
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = 400L) { true },
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = 400L),
         )
         assertEquals(State.Stable, state.state)
     }
@@ -132,7 +130,7 @@ class PublicIconGuardMachineTest {
         var cacheWrites = 0
 
         repeat(PublicIconState.MAX_CONSECUTIVE_REPAIRS) { index ->
-            val action = state.evaluate(Any(), tinted = false, forceRefresh = false, now = index * 16L) { true }
+            val action = state.evaluate(Any(), tinted = false, forceRefresh = false, now = index * 16L)
             assertEquals(Action.RestoreCached, action)
             cacheWrites++
             assertEquals(State.Stable, state.state)
@@ -143,7 +141,7 @@ class PublicIconGuardMachineTest {
         val tripNow = 8 * 16L
         assertEquals(
             Action.Observe,
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = tripNow) { true },
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = tripNow),
         )
         assertEquals(State.Cooldown, state.state)
         assertEquals(tripNow + 500L, state.cooldownUntilMs)
@@ -153,7 +151,7 @@ class PublicIconGuardMachineTest {
             if (now < state.cooldownUntilMs) {
                 assertEquals(
                     Action.Observe,
-                    state.evaluate(Any(), tinted = true, forceRefresh = false, now = now) { true },
+                    state.evaluate(Any(), tinted = true, forceRefresh = false, now = now),
                 )
             }
         }
@@ -169,12 +167,12 @@ class PublicIconGuardMachineTest {
         repeat(8) {
             assertEquals(
                 Action.ClearTint,
-                state.evaluate(theme, tinted = true, forceRefresh = false, now = it * 16L) { false },
+                state.evaluate(theme, tinted = true, forceRefresh = false, now = it * 16L),
             )
         }
         assertEquals(
             Action.Observe,
-            state.evaluate(theme, tinted = true, forceRefresh = false, now = 200L) { false },
+            state.evaluate(theme, tinted = true, forceRefresh = false, now = 200L),
         )
         assertEquals(State.Cooldown, state.state)
     }
@@ -188,20 +186,20 @@ class PublicIconGuardMachineTest {
         repeat(7) { pass ->
             assertEquals(
                 Action.ClearTint,
-                state.evaluate(theme, tinted = true, forceRefresh = false, now = pass * 10L) { false },
+                state.evaluate(theme, tinted = true, forceRefresh = false, now = pass * 10L),
             )
         }
         assertEquals(7, state.consecutiveRepairs)
         assertEquals(
             Action.Keep,
-            state.evaluate(theme, tinted = false, forceRefresh = false, now = 80L) { false },
+            state.evaluate(theme, tinted = false, forceRefresh = false, now = 80L),
         )
         assertEquals(0, state.consecutiveRepairs)
 
         repeat(7) { pass ->
             assertEquals(
                 Action.ClearTint,
-                state.evaluate(theme, tinted = true, forceRefresh = false, now = 100L + pass * 10L) { false },
+                state.evaluate(theme, tinted = true, forceRefresh = false, now = 100L + pass * 10L),
             )
         }
         assertEquals(State.Stable, state.state)
@@ -214,23 +212,23 @@ class PublicIconGuardMachineTest {
         val state = PublicIconState(theme)
         state.rememberVerifiedTheme(theme)
         repeat(8) { pass ->
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = pass.toLong()) { true }
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = pass.toLong())
         }
         val tripNow = 100L
-        state.evaluate(Any(), tinted = false, forceRefresh = false, now = tripNow) { true }
+        state.evaluate(Any(), tinted = false, forceRefresh = false, now = tripNow)
         val deadline = state.cooldownUntilMs
         assertEquals(tripNow + 500L, deadline)
 
         assertEquals(
             Action.Observe,
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = deadline - 1L) { true },
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = deadline - 1L),
         )
         assertEquals(State.Cooldown, state.state)
 
         // First pass at deadline is evaluated normally with a fresh repair budget.
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = deadline) { true },
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = deadline),
         )
         assertEquals(State.Stable, state.state)
         assertEquals(1, state.consecutiveRepairs)
@@ -238,7 +236,7 @@ class PublicIconGuardMachineTest {
         // And if the slot is already clean when cooldown expires, the streak is fully zeroed.
         assertEquals(
             Action.Keep,
-            state.evaluate(theme, tinted = false, forceRefresh = false, now = deadline + 1L) { true },
+            state.evaluate(theme, tinted = false, forceRefresh = false, now = deadline + 1L),
         )
         assertEquals(0, state.consecutiveRepairs)
     }
@@ -251,14 +249,14 @@ class PublicIconGuardMachineTest {
         state.rememberVerifiedTheme(firstTheme)
 
         repeat(6) {
-            state.evaluate(firstTheme, tinted = true, forceRefresh = false, now = it.toLong()) { false }
+            state.evaluate(firstTheme, tinted = true, forceRefresh = false, now = it.toLong())
         }
         assertEquals(6, state.consecutiveRepairs)
 
         state.rememberVerifiedTheme(secondTheme)
         assertEquals(
             Action.ClearTint,
-            state.evaluate(secondTheme, tinted = true, forceRefresh = false, now = 10L) { false },
+            state.evaluate(secondTheme, tinted = true, forceRefresh = false, now = 10L),
         )
         assertEquals(1, state.consecutiveRepairs)
     }
@@ -268,8 +266,8 @@ class PublicIconGuardMachineTest {
         val oldTheme = Any()
         val state = PublicIconState(oldTheme)
         state.rememberVerifiedTheme(oldTheme)
-        repeat(8) { state.evaluate(Any(), tinted = false, forceRefresh = false, now = it.toLong()) { true } }
-        state.evaluate(Any(), tinted = false, forceRefresh = false, now = 100L) { true }
+        repeat(8) { state.evaluate(Any(), tinted = false, forceRefresh = false, now = it.toLong()) }
+        state.evaluate(Any(), tinted = false, forceRefresh = false, now = 100L)
         assertEquals(State.Cooldown, state.state)
         assertTrue(state.cooldownUntilMs > 200L)
 
@@ -285,7 +283,7 @@ class PublicIconGuardMachineTest {
         val newTheme = Any()
         assertEquals(
             Action.ResolveTheme,
-            state.evaluate(oldTheme, tinted = true, forceRefresh = true, now = 150L) { true },
+            state.evaluate(oldTheme, tinted = true, forceRefresh = true, now = 150L),
         )
         state.rememberVerifiedTheme(newTheme)
         assertTrue(state.isVerifiedThemeShown(newTheme, tinted = false))
@@ -297,22 +295,22 @@ class PublicIconGuardMachineTest {
         val state = PublicIconState<Any>(null)
         assertEquals(
             Action.ResolveTheme,
-            state.evaluate(null, tinted = false, forceRefresh = false, now = 0L) { true },
+            state.evaluate(null, tinted = false, forceRefresh = false, now = 0L),
         )
         assertEquals(
             Action.Observe,
-            state.evaluate(null, tinted = false, forceRefresh = false, now = 199L) { true },
+            state.evaluate(null, tinted = false, forceRefresh = false, now = 199L),
         )
         assertEquals(State.Stable, state.state)
         assertEquals(
             Action.ResolveTheme,
-            state.evaluate(null, tinted = false, forceRefresh = false, now = 200L) { true },
+            state.evaluate(null, tinted = false, forceRefresh = false, now = 200L),
         )
 
         state.rememberVerifiedTheme(theme)
         assertEquals(
             Action.RestoreCached,
-            state.evaluate(Any(), tinted = false, forceRefresh = false, now = 201L) { true },
+            state.evaluate(Any(), tinted = false, forceRefresh = false, now = 201L),
         )
     }
 }

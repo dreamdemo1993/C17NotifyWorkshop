@@ -799,7 +799,13 @@ internal class NotificationPanelHooks(
         // own hooks; keep this one quiet for those rows.
         if (sbn.key.contains("|g:")) return false
         try {
-            val iconView = layout.findPublicIcon() ?: run {
+            val visibleWrapper = runCatching {
+                members.notificationContentViewGetVisibleWrapper?.invoke(layout)
+            }.getOrNull()
+            val visibleIcon = visibleWrapper?.let { wrapper ->
+                runCatching { members.viewWrapperGetIcon?.invoke(wrapper) as? ImageView }.getOrNull()
+            }
+            val iconView = visibleIcon ?: layout.findPublicIcon() ?: run {
                 diagnostics.report(
                     level = DiagnosticLevel.Warning,
                     event = DiagnosticEvent.PackageIconResolved,
@@ -810,11 +816,19 @@ internal class NotificationPanelHooks(
                 return false
             }
             val existing = publicIconGuards[iconView]
-            val guard = if (existing != null && existing.isBoundTo(sbn.key)) {
+            val guard = if (
+                existing != null &&
+                existing.isBoundTo(sbn.key) &&
+                publicIconGuardsByRow[row] === existing
+            ) {
                 existing
             } else {
+                publicIconGuardsByRow[row]?.stop()
                 PublicIconGuard(iconView, row, sbn, snapshot, iconView.drawable).also { created ->
-                    publicIconGuards.put(iconView, created)?.stop()
+                    publicIconGuards.put(iconView, created)?.let { old ->
+                        if (old !== created) old.stop()
+                    }
+                    publicIconGuardsByRow[row] = created
                     created.start()
                 }
             }
@@ -852,6 +866,7 @@ internal class NotificationPanelHooks(
 
     /** Public-layout icon guards; one per icon view, so a re-run reuses the existing one. */
     private val publicIconGuards = java.util.WeakHashMap<ImageView, PublicIconGuard>()
+    private val publicIconGuardsByRow = java.util.WeakHashMap<Any, PublicIconGuard>()
     private var publicIconGuardSequence = 0
 
     /**
@@ -860,6 +875,7 @@ internal class NotificationPanelHooks(
      * which an invisible public view would otherwise keep its pre-draw listener.
      */
     private fun stopPublicIconGuard(row: Any) {
+        publicIconGuardsByRow[row]?.stop()
         val layout = members.rowGetPublicLayout?.invoke(row) as? View ?: return
         val icon = layout.findPublicIcon() ?: return
         publicIconGuards[icon]?.stop()
@@ -872,11 +888,12 @@ internal class NotificationPanelHooks(
      * guards from the subsequent bind/refresh using the published [RuntimeSnapshot].
      */
     fun invalidateAllGuards() {
-        publicIconGuards.values.toList().forEach { it.stop() }
+        (publicIconGuards.values + publicIconGuardsByRow.values).distinct().forEach { it.stop() }
         headerPlaceholderGuards.values.toList().forEach { it.stop() }
         summaryBlankGuards.values.toList().forEach { it.stop() }
         groupIconTakeovers.values.toList().forEach { it.stop() }
         publicIconGuards.clear()
+        publicIconGuardsByRow.clear()
         headerPlaceholderGuards.clear()
         summaryBlankGuards.clear()
         groupIconTakeovers.clear()
@@ -955,6 +972,7 @@ internal class NotificationPanelHooks(
             runCatching { observer?.takeIf { it.isAlive }?.removeOnPreDrawListener(this) }
             runCatching { icon.removeOnAttachStateChangeListener(this) }
             if (publicIconGuards[icon] === this) publicIconGuards.remove(icon)
+            if (publicIconGuardsByRow[row] === this) publicIconGuardsByRow.remove(row)
             reportSummary("stopped")
         }
 
@@ -1030,12 +1048,12 @@ internal class NotificationPanelHooks(
         }
 
         private fun writeTheme(themed: Drawable, now: Long, path: String) {
-            icon.background = null
-            icon.foreground = null
-            icon.imageTintList = null
-            icon.clearColorFilter()
-            themed.colorFilter = null
-            icon.setImageDrawable(themed)
+            if (icon.background != null) icon.background = null
+            if (icon.foreground != null) icon.foreground = null
+            if (icon.imageTintList != null) icon.imageTintList = null
+            if (icon.colorFilter != null) icon.clearColorFilter()
+            if (themed.colorFilter != null) themed.colorFilter = null
+            if (icon.drawable !== themed) icon.setImageDrawable(themed)
             artwork.rememberVerifiedTheme(themed)
             lastWriteAtMs = now
             needsThemeRefresh = false
@@ -1047,10 +1065,20 @@ internal class NotificationPanelHooks(
 
         /** Tint-only correction: never rebinds the drawable, so host Drawable attributes stay put. */
         private fun clearTintOnly(current: Drawable?, now: Long) {
-            icon.imageTintList = null
-            icon.clearColorFilter()
-            current?.colorFilter = null
-            icon.invalidate()
+            var cleared = false
+            if (icon.imageTintList != null) {
+                icon.imageTintList = null
+                cleared = true
+            }
+            if (icon.colorFilter != null) {
+                icon.clearColorFilter()
+                cleared = true
+            }
+            if (current?.colorFilter != null) {
+                current.colorFilter = null
+                cleared = true
+            }
+            if (cleared) icon.invalidate()
             stats.tintFixes++
             checkRowAt = now + TAKEOVER_QUIET_INTERVAL_MILLIS
             noteActivity()
@@ -1069,13 +1097,6 @@ internal class NotificationPanelHooks(
             writeTheme(themed, now, path = "resolved")
             return true
         }
-
-        private fun isPlaceholderArtwork(current: Drawable?): Boolean =
-            current == null ||
-                artwork.isOwnedArtwork(current) ||
-                HostAvatarPresence.looksBlank(current) ||
-                HostAvatarPresence.looksLikeMonochromeMask(current) ||
-                looksLikeRawIcon(icon.context, sbn, current)
 
         /** Returns false when the row is unknown/stale, or true after dropping a stale guard. */
         private fun prepareRepair(now: Long, fromBinding: Boolean): Boolean {
@@ -1122,7 +1143,6 @@ internal class NotificationPanelHooks(
                 forceRefresh = needsThemeRefresh,
                 now = now,
                 replaceUnverified = fromBinding,
-                isPlaceholder = { isPlaceholderArtwork(current) },
             )
             if (stateBefore != PublicIconState.State.Cooldown &&
                 artwork.state == PublicIconState.State.Cooldown
@@ -1134,7 +1154,6 @@ internal class NotificationPanelHooks(
                 artwork.isVerifiedThemeShown(current, tinted) && !tinted
             return when (action) {
                 PublicIconState.Action.Keep -> {
-                    if (artwork.state == PublicIconState.State.HostOverride) stats.hostArtwork++
                     if (verifiedClean) stats.identicalSkips++
                     checkBindingStillCurrent(now)
                     noteActivity()
@@ -1142,8 +1161,14 @@ internal class NotificationPanelHooks(
                 }
                 PublicIconState.Action.Observe -> {
                     stats.cooldownWaits++
-                    noteActivity()
-                    verifiedClean
+                    val cached = artwork.verifiedTheme
+                    if (icon.isShown && cached != null && icon.drawable !== cached) {
+                        writeTheme(cached, now, "cached")
+                        true
+                    } else {
+                        noteActivity()
+                        verifiedClean
+                    }
                 }
                 PublicIconState.Action.ClearTint -> {
                     if (!prepareRepair(now, fromBinding)) return false
@@ -1182,7 +1207,7 @@ internal class NotificationPanelHooks(
             if (stopped) return true
             stats.callbacks++
             noteActivity()
-            if (!icon.isAttachedToWindow) return true
+            if (!icon.isAttachedToWindow || !icon.isShown) return true
             runPass(fromBinding = false, now = SystemClock.uptimeMillis())
             return true
         }
@@ -3632,19 +3657,33 @@ internal class NotificationPanelHooks(
                         )
                     }
                 }
-                if (!configuration.isCurrent(snapshot) || !icon.isAttachedToWindow) return@postDelayed
-                // See verifyGroupSummaryIconAfterWrite: an unbound entry must not end the chain.
-                val currentKey = statusBarNotificationFromRow(row)?.key
-                if (PanelAvatarReevaluationPolicy.endsHeaderVerificationChain(currentKey, sbn.key)) {
-                    return@postDelayed
-                }
                 val currentWrapper = if (target == PanelIconTarget.Header) {
                     resolveVisibleHeaderWrapper(rowView) ?: wrapper
                 } else {
                     wrapper
                 }
-                if (icon.drawable === written) {
-                    verifyIconAfterWrite(icon, currentWrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
+                val targetIcon = runCatching {
+                    members.headerGetIcon?.invoke(currentWrapper) as? ImageView
+                }.getOrNull() ?: icon
+                if (!configuration.isCurrent(snapshot) || !targetIcon.isAttachedToWindow) {
+                    return@postDelayed
+                }
+                // See verifyGroupSummaryIconAfterWrite: an unbound entry must not end the chain.
+                val currentKey = statusBarNotificationFromRow(row)?.key
+                if (PanelAvatarReevaluationPolicy.endsHeaderVerificationChain(currentKey, sbn.key)) {
+                    return@postDelayed
+                }
+                if (targetIcon.drawable === written) {
+                    verifyIconAfterWrite(
+                        targetIcon,
+                        currentWrapper,
+                        row,
+                        sbn,
+                        snapshot,
+                        target,
+                        pass + 1,
+                        reapplyPlan,
+                    )
                     return@postDelayed
                 }
                 diagnostics.report(
@@ -3658,7 +3697,7 @@ internal class NotificationPanelHooks(
                     // The collapsed-group summary rewrites the bind-time plan for the same reason
                     // [keepGroupSummaryIcon]'s closure does: a re-resolve can flip to null mid-life
                     // and leave the host's own (for SMS, blank white) result on screen.
-                    icon.applyRenderPlan(reapplyPlan, target)
+                    targetIcon.applyRenderPlan(reapplyPlan, target)
                 } else {
                     applyPanelIcon(
                         wrapper = currentWrapper,
@@ -3669,7 +3708,18 @@ internal class NotificationPanelHooks(
                         verifyAfterWrite = false,
                     )
                 }
-                verifyIconAfterWrite(icon, currentWrapper, row, sbn, snapshot, target, pass + 1, reapplyPlan)
+                // Re-read from the same target control so observation and repair never diverge.
+                targetIcon.drawable ?: return@postDelayed
+                verifyIconAfterWrite(
+                    targetIcon,
+                    currentWrapper,
+                    row,
+                    sbn,
+                    snapshot,
+                    target,
+                    pass + 1,
+                    reapplyPlan,
+                )
             } catch (exception: Throwable) {
                 diagnostics.runtimeFailure(
                     scope = "panel:icon_reapply",

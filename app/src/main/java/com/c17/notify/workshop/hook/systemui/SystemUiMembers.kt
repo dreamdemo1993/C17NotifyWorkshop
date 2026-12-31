@@ -122,6 +122,10 @@ internal data class PanelMembers(
     val rowSetRemoved: Method?,
     /** `ExpandableNotificationRow.getPublicLayout()` — the "hide notification content" view. */
     val rowGetPublicLayout: Method?,
+    /** `NotificationContentView.getVisibleWrapper()` — currently displayed public sub-layout. */
+    val notificationContentViewGetVisibleWrapper: Method?,
+    /** `NotificationViewWrapper.getIcon()` — public sub-layout's icon view. */
+    val viewWrapperGetIcon: Method?,
     /** `ExpandableNotificationRow.setHideSensitive(...)` — fires when the switch flips. */
     val rowSetHideSensitive: Method?,
     /**
@@ -387,6 +391,15 @@ internal object SystemUiMembers {
             Boolean::class.javaPrimitiveType,
         )
         val rowGetPublicLayout = Reflection.findMethodReturning(expandableRow, "getPublicLayout", null)
+        val notificationContentView = classes.optional(NOTIFICATION_CONTENT_VIEW)
+        val notificationContentViewGetVisibleWrapper = notificationContentView?.let {
+            Reflection.findMethodReturning(it, "getVisibleWrapper", notificationViewWrapper)
+        }
+        val viewWrapperGetIcon = Reflection.findMethodReturning(
+            notificationViewWrapper,
+            "getIcon",
+            ImageView::class.java,
+        )
         val rowSetHideSensitive = Reflection.findMethodReturning(
             expandableRow,
             "setHideSensitive",
@@ -715,6 +728,8 @@ internal object SystemUiMembers {
             rowShouldShowPublic = rowShouldShowPublic,
             rowSetRemoved = Reflection.findMethodReturning(expandableRow, "setRemoved", Void.TYPE),
             rowGetPublicLayout = rowGetPublicLayout,
+            notificationContentViewGetVisibleWrapper = notificationContentViewGetVisibleWrapper,
+            viewWrapperGetIcon = viewWrapperGetIcon,
             rowSetHideSensitive = rowSetHideSensitive,
             packageIconResolver = resolvePackageIconResolver(classLoader, diagnostics),
             badgePackagesContains = badgePackagesContains,
@@ -1473,6 +1488,8 @@ internal object SystemUiMembers {
     private const val PEOPLE_AVATAR_ICON_TYPE = "PeopleAvatar"
     private const val EXPANDABLE_ROW =
         "com.android.systemui.statusbar.notification.row.ExpandableNotificationRow"
+    private const val NOTIFICATION_CONTENT_VIEW =
+        "com.android.systemui.statusbar.notification.row.NotificationContentView"
     private const val NOTIFICATION_VIEW_WRAPPER =
         "com.android.systemui.statusbar.notification.row.wrapper.NotificationViewWrapper"
     private const val NOTIFICATION_HEADER_WRAPPER =

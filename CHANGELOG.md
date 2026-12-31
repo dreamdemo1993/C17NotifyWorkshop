@@ -1,5 +1,13 @@
 # 更新日志
 
+## v3.0.1
+
+- **锁屏公开视图图标策略统一**：与「锁屏隐藏通知内容」严格绑定——`shouldShowPublic() == true` 时稳定只显示主题图标，不再让位给宿主画入的个人头像 + 角标；不隐藏时公开守卫退出，普通 Header 头像 + 角标路径保持现状。
+- **消除头像 ↔ 主题图标反复切换**：删除绘制前路径的 `HostOverride` / 位图占位分析让位分支，绑定刷新与 pre-draw 对任何非已验证主题图统一走缓存恢复（无缓存则解析主题图标）；仅当前 drawable 与已验证主题图实例一致时才 `Keep` 或 `ClearTint`。
+- **单行单守卫与性能**：公开守卫增加按行索引（`WeakHashMap<Any, PublicIconGuard>`），同一行只保留一个守卫；图标优先取 `NotificationContentView.getVisibleWrapper().getIcon()`（反射失败回退原查找）；`onPreDraw` 跳过未附着或不可见图标的处理，移除每帧 `looksBlank` / `looksLikeMonochromeMask` 位图采样；`writeTheme` / `clearTintOnly` 仅在值实际变化时写 View，减少多余 `requestLayout` / 重绘。
+- **冷却期防闪与写入后校验**：冷却期 `Observe` 在 pre-draw 上屏前发现可见图标偏离缓存主题图时立即恢复缓存图；`verifyIconAfterWrite` 每拍按当前可见 wrapper 解析目标 icon 控件，观察、补铺与后续递归统一针对同一控件。
+- **版本与验证状态**：`v3.0.1 / 2026122902`。自动验证通过（202 个单元测试 / 40 个测试类，0 失败；Release Lint 0 errors；Release 打包成功）；实机尚未反馈。详见 [release-notes/v3.0.1.md](release-notes/v3.0.1.md)。
+
 ## v3.0
 
 - **正式版发布**：合并 v2.4.1–v2.4.4 的回归修复，用户在真机覆盖安装后反馈图标表现正常。相对 v2.3：公开（隐藏通知内容）态分支恢复「仅当 `applyHiddenContentIcon(row)` 实际应用成功才提前返回」；撤销 1.6 秒重复强制补铺，恢复同步 + 下一帧 + 256ms 三拍；反射改为先取实际 wrapper 再取 Header 图标；解锁强制重评估改为绑定原 Header 控件、最多消耗一次的一次性门控；普通、非公开、非分组摘要且旧 wrapper 已合格为 Header 的行优先写入宿主 `getVisibleNotificationViewWrapper()` 返回的同一行 Header（候选不合格则回退旧 wrapper）；保留同消息 `postTime` 补头像逻辑。

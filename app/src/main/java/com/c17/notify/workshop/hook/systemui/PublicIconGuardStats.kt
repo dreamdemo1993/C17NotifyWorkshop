@@ -13,7 +13,6 @@ internal class PublicIconGuardStats {
     var tintFixes = 0L
     var cacheRestores = 0L
     var hostOverwrites = 0L
-    var hostArtwork = 0L
     var cooldownWaits = 0L
     var cooldownTrips = 0L
     var staleDrops = 0L
@@ -31,7 +30,6 @@ internal class PublicIconGuardStats {
             "tint_fixes" to tintFixes,
             "cache_restores" to cacheRestores,
             "host_overwrites" to hostOverwrites,
-            "host_artwork" to hostArtwork,
             "cooldown_waits" to cooldownWaits,
             "cooldown_trips" to cooldownTrips,
             "stale_drops" to staleDrops,
@@ -44,7 +42,6 @@ internal class PublicIconGuardStats {
         tintFixes = 0L
         cacheRestores = 0L
         hostOverwrites = 0L
-        hostArtwork = 0L
         cooldownWaits = 0L
         cooldownTrips = 0L
         staleDrops = 0L
